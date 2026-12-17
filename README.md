@@ -1,113 +1,207 @@
-# 🔍 GlassBox: The Observable AI Agent Runtime & Time-Machine Studio
+# GlassBox
 
-> **"Your AI pipeline works today. Nobody knows why it will break tomorrow, and when it does, nobody can tell what went wrong."**
-> 
-> **GlassBox** solves this fundamental flaw with 100% deterministic step-by-step tracing, dynamic context engineering, live failure autopsies, and a time-machine replay studio.
+An observable AI agent runtime and context debugging studio built with FastAPI,
+React, TypeScript, and Gemini.
 
----
+GlassBox records model calls, tool results, conversation state, token usage,
+context-budget decisions, and failure recovery attempts. Its studio lets you
+inspect a run step by step and compare context policies using a real 20-turn
+agent evaluation.
 
-## 🏆 Hackathon Rules Compliance Matrix
+## What works today
 
-| Track Rule | How GlassBox Conquers It | Where to Inspect |
-| :--- | :--- | :--- |
-| **1. Trace/Log Every Run** | Every run produces an immutable step-by-step execution DAG, full prompt snapshot, tool I/O, latency waterfall, and cost log. Exportable as JSON. | Execution DAG & Deep Inspector in Studio |
-| **2. Caught Real Failure Case** | Detects **Context Payload Bloat Overflow** (7,400+ token unparsed syslog dump) and **Tool Argument Hallucinations**, generates a diagnostic **Root-Cause Autopsy**, and autonomously self-heals. | "Failure & Autopsy" button & Failure Autopsy tab |
-| **3. 15–20 Turn Long / Messy Conversations** | Dedicated **20-Turn Stress Benchmark** with topic pivots across 5 domains. GlassBox uses progressive compaction and stale-tool eviction to keep context bounded at <870 tokens (vs 3,700+ exploding), saving **71.8% tokens**. | "20-Turn Benchmark" tab in Studio |
-| **4. Token Usage & Cost Tracking** | Real-time HUD showing input/output tokens, latency (ms), and exact USD cost ($) with micro-cent accuracy, plus tokens & dollars saved. | Top Telemetry HUD & Cost Breakdown Tab |
-| **5. Zero Black-Box Observability** | Native telemetry schemas with an in-app **Observability Specification** detailing every metric, budget formula, and decision. | "Observability Spec" modal in Studio |
+- **Persistent conversations:** messages and Living Memory are restored between
+  requests and backend restarts. The browser remembers the selected session.
+- **Per-call accounting:** planning, tool distillation, memory extraction,
+  reflection, and synthesis each produce a saved usage record. Input, output,
+  thinking, cached tokens, and usage provenance are recorded.
+- **Enforced context budgets:** every production generation is checked using the
+  provider's tokenizer, including system instructions, reserved output, and a
+  safety margin. Optional context is omitted when necessary; oversized required
+  input is rejected.
+- **Execution inspection:** a waterfall, context breakdown, raw prompts,
+  responses, tool payloads, memory snapshots, cost estimates, and a historical
+  step scrubber.
+- **Failure demonstrations:** injected noisy tool payloads and invalid tool
+  arguments exercise sanitization, reflection, and diagnostic autopsies.
+- **Real 20-turn benchmark:** two context policies run through the actual agent,
+  with scored recall, corrections, calculations, unknown answers, and measured
+  usage. Progress, reports, and execution traces are saved.
 
----
+## Quick start
 
-## 🏛 Architecture Overview
+You need Python, Node.js/npm, and a Gemini API key with access to the configured
+model and sufficient quota. Run commands from the repository root unless a
+working directory is shown.
 
-```
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│                                   GlassBox Studio UI                                   │
-│  ┌─────────────────────────┐  ┌───────────────────────────┐  ┌──────────────────────┐  │
-│  │  Interactive Agent Chat │  │   Execution Flow & Spans  │  │    Deep Inspector    │  │
-│  │  • Multi-turn dialogue  │  │   • Visual step DAG nodes │  │    • Raw Prompts     │  │
-│  │  • Failure injections   │  │   • Token budget meter    │  │    • Tool I/O Payloads│  │
-│  │  • Live briefings       │  │   • Status pills & alerts │  │    • Failure Autopsy │  │
-│  └─────────────────────────┘  └───────────────────────────┘  └──────────────────────┘  │
-│  ┌──────────────────────────────────────────────────────────────────────────────────┐  │
-│  │            Time-Machine Scrubber (Step-by-step replay & state diffs)              │  │
-│  └──────────────────────────────────────────────────────────────────────────────────┘  │
-└──────────────────────────────────────────▲─────────────────────────────────────────────┘
-                                           │ REST / SSE API (Proxy :3000 -> :8000)
-┌──────────────────────────────────────────┴─────────────────────────────────────────────┐
-│                                   GlassBox Core Runtime                                 │
-│                                                                                        │
-│  ┌───────────────────────────┐  ┌─────────────────────────┐  ┌──────────────────────┐  │
-│  │      Tracing Engine       │  │  Context Engineering    │  │    Agent & Tools     │  │
-│  │  • Span & Event Manager   │  │  • Token Budget Slicer  │  │  • Multi-step Agent  │  │
-│  │  • Cost & Latency Tracker │  │  • Progressive Compactor│  │  • Financial DB      │  │
-│  │  • State Checkpointer     │  │  • Stale Output Evictor │  │  • SEC Web Search RAG│  │
-│  │  • Failure Autopsy Gen    │  │  • Drift Sentinel       │  │  • Self-Healing Loop │  │
-│  └───────────────────────────┘  └─────────────────────────┘  └──────────────────────┘  │
-└────────────────────────────────────────────────────────────────────────────────────────┘
+### 1. Install dependencies
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r server/requirements.txt pytest
+npm --prefix client ci
 ```
 
----
+Create `server/.env` using [server/.env.example](server/.env.example) as a guide:
 
-## 🚀 Quickstart & Presentation Guide
+```dotenv
+GEMINI_API_KEY=your_api_key_here
+BENCHMARK_MIN_CALL_INTERVAL_SECONDS=6
+```
 
-### 1. Launch with One Command
-Double-click `run.bat` or run:
-```bash
-# Terminal 1: Backend
+`server/.env` is ignored by Git. The configured model is `gemini-3.6-flash`.
+
+### 2. Start the backend
+
+In a terminal with the virtual environment activated:
+
+```powershell
 cd server
 python -m uvicorn main:app --host 127.0.0.1 --port 8000 --reload
+```
 
-# Terminal 2: Frontend
+### 3. Start the studio
+
+In another terminal:
+
+```powershell
 cd client
 npm run dev
 ```
-Open **http://localhost:3000** in your browser.
 
----
+Open [GlassBox Studio](http://localhost:3000).
+The backend's [API documentation](http://127.0.0.1:8000/docs) is available while
+it is running. Vite proxies `/api` requests to port 8000.
 
-### 2. Hackathon Demo Presentation Script (3 Minutes)
+On Windows, `run.bat` can launch both processes after setup when the required
+Python environment and npm are available in the launching terminal.
 
-1. **Minute 1: The Observability Studio & Deterministic Replay (Rule 1 & 4)**
-   - Click **"Clean Run"**.
-   - Show the **Execution Flow & Spans DAG**: Step 1 Plan → Step 2 Tool Intelligence (SEC Filings + Financial DB) → Step 4 Context Maintenance → Step 5 Audited Synthesis.
-   - Point to the **Top Telemetry HUD**: Live tokens, exact micro-cent USD cost, and latency.
-   - Scrub the **Time-Machine Replay bar** at the bottom: Step backward to Step 2 to see the exact prompt and tool payloads at that moment in time.
+## How requests work
 
-2. **Minute 2: The Real Failure Case & Diagnostic Autopsy (Rule 2)**
-   - Click **"Failure & Autopsy"**.
-   - Watch Step 3 light up in red and emerald: `[AUTONOMOUS RECOVERY] Context Overflow Intercept & Distillation`.
-   - Open the **Failure Autopsy Tab**:
-     - *Root Cause:* Legacy subsystem dumped 28,236 characters (~7,430 tokens) of unparsed syslog noise.
-     - *Observed Impact:* Imminent context budget overflow (would exceed 4,000-token limit and crash pipeline).
-     - *Intercept Mechanism:* GlassBox Token Budget Sentinel intercepted the raw payload before LLM injection.
-     - *Remediation Applied:* Extracted vital health metrics (`Transaction Success Rate: 99.98%`), discarded 7,385 tokens of noise, and self-healed.
-
-3. **Minute 3: The 20-Turn Messy Conversation Benchmark (Rule 3 & 5)**
-   - Click **"20-Turn Benchmark"** in the header.
-   - Show the **Comparative Token Growth Curve**:
-     - The red line (Naive pipeline) explodes exponentially over 3,700 tokens.
-     - The cyan line (GlassBox) stays completely flat and bounded at <870 tokens.
-   - Show the summary: **+71.8% token savings, $0.106 USD saved in one session, 20/20 turns resilient**.
-   - Click **"Observability Spec"** to show judges the architectural transparency specification explaining every metric.
-
----
-
-## 🧪 Automated Test Suite
-To run the automated verification suite:
-```bash
-cd server
-python -m pytest tests -v
+```mermaid
+flowchart LR
+    UI[React studio] --> API[FastAPI]
+    API --> Agent[Agent workflow]
+    Agent --> Plan[Planning]
+    Plan --> Tools[Tool execution and distillation]
+    Tools --> Memory[Living Memory extraction]
+    Memory --> Budget[Context assembly and token preflight]
+    Budget --> Answer[Gemini synthesis]
+    Agent --> Trace[JSON traces and conversation state]
+    Trace --> UI
 ```
-Output:
+
+The orchestrator uses a fixed workflow and keyword-based tool selection. The
+financial research tools read local fictional fixtures; they do not query live
+financial databases, SEC filings, or a vector index. Gemini handles model calls.
+The benchmark supplies its own versioned fictional evidence through the same
+agent tool interface.
+
+### Context and usage
+
+The default managed policy supplies six previous messages plus Living Memory.
+The saved conversation archive remains complete when working context is omitted.
+Every production generation must satisfy:
+
+```text
+provider-counted input + reserved output + 32 safety tokens <= 4,000
 ```
-tests/test_20_turns.py::test_20_turn_benchmark_execution PASSED
-tests/test_context_engine.py::test_context_engine_budgeting PASSED
-tests/test_context_engine.py::test_stale_tool_eviction PASSED
-tests/test_context_engine.py::test_progressive_compaction PASSED
-tests/test_context_engine.py::test_context_drift_detection PASSED
-tests/test_tracer.py::test_estimate_tokens PASSED
-tests/test_tracer.py::test_tracer_session_and_steps PASSED
-tests/test_tracer.py::test_tracer_failure_autopsy PASSED
-============================== 8 passed in 0.20s ==============================
+
+Synthesis reserves 800 output tokens, leaving at most 3,168 input tokens. If the
+current message and required instructions cannot fit, the API returns HTTP 422.
+If token counting is unavailable, generation is blocked with HTTP 503.
+
+Costs are backend list-price estimates, not provider invoices. Missing usage is
+labeled estimated or unavailable. Local fallback text does not create invented
+provider token usage. Historical traces can contain incomplete legacy totals.
+
+Read [SESSION_MEMORY.md](SESSION_MEMORY.md) and
+[TOKEN_ACCOUNTING.md](TOKEN_ACCOUNTING.md) for implementation details.
+
+## Run the real benchmark
+
+Select **20-Turn Benchmark → Run live benchmark** in Studio, or run this from
+`server` with the Python environment activated:
+
+```powershell
+python run_benchmark.py --seed 42
 ```
+
+| Policy | Context | Generation calls per turn |
+| --- | --- | --- |
+| History baseline | Available history, current distilled evidence, no learned memory | 3 |
+| Managed memory | Six previous messages, current distilled evidence, Living Memory | 4 |
+
+Both policies use the same model, questions, evidence, and 4,000-token limit.
+A complete run normally makes **140 generation calls**, plus token-count
+preflights. These consume API quota and may incur charges. Default pacing can
+make a run take **15 minutes or longer**. Adjust
+`BENCHMARK_MIN_CALL_INTERVAL_SECONDS` between 0 and 60 to match available quota.
+
+The seeded dataset tests delayed recall, a private code, superseded facts,
+financial calculations, and explicit unknown answers. Expected answers are kept
+outside the agent's prompts. JSON field and schema checks produce inspectable
+factual-quality scores; they do not measure general writing quality.
+
+Token savings include every model invocation and memory-extraction overhead.
+Negative savings remain negative. Savings are published only when both policies
+finish with provider-measured usage and no fallbacks. Reading benchmark reports
+never starts a run or makes model calls.
+
+**Live validation status:** the December 15, 2026 network-enabled attempt reached
+Gemini and scored its first baseline answer correctly, then hit HTTP 429 quota
+errors. No complete live savings or recall result has been verified. The old
+71.8% demo figure came from a simulation and is not a result of this benchmark.
+
+See [BENCHMARK.md](BENCHMARK.md) for the rubric, validity rules, pacing,
+reproducibility, and report format.
+
+## Tests and build
+
+Backend checks use offline model fixtures and a mock SDK transport; they do not
+make live Gemini calls. Configure `server/.env` before importing the runtime.
+
+```powershell
+# From server, with the Python environment activated
+python -m pytest tests -q
+
+# From client
+npx --no-install tsc --noEmit
+npm run build
+```
+
+The suite covers persistence across runtime restarts, session isolation, complete
+usage accounting, context-budget boundaries, recall scoring, invalid comparisons,
+background benchmark jobs, and read-only benchmark traces. The last verified
+backend run passed **48 tests**; TypeScript checking and the frontend build passed.
+
+## Storage and API
+
+| Location | Contents |
+| --- | --- |
+| `server/traces/<session_id>.json` | Conversation archive, Living Memory, execution steps, and per-call usage |
+| `server/benchmarks/<benchmark_id>.json` | Benchmark configuration, progress, answers, scores, errors, and trace IDs |
+| Browser local storage: `glassbox.sessionId` | Selected session ID |
+
+Generated trace/report JSON and local credentials are ignored by Git. Writes use
+atomic file replacement. Session locks and the benchmark worker operate within
+one backend process; multiple workers need shared transactional storage or
+cross-process locking. The server is intended for local development and has no
+authentication or access-control layer.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /api/chat` | Execute a message in a conversation |
+| `GET /api/traces` | List saved trace summaries |
+| `GET /api/traces/{session_id}` | Inspect a saved conversation and execution |
+| `POST /api/scenarios/clean` | Run the financial fixture demonstration |
+| `POST /api/scenarios/failure` | Run the injected payload-recovery demonstration |
+| `POST /api/scenarios/benchmark` | Start a background benchmark; returns 202, or 409 if one is active |
+| `GET /api/benchmarks/latest` | Read the latest report; returns 404 if none exists |
+| `GET /api/benchmarks/{benchmark_id}` | Read a specific report |
+
+Benchmark trace sessions are read-only through the chat API. The historical
+scrubber browses recorded state; checkpoint resumption and branching are future
+work. [PROJECT_EXPLAINER.md](PROJECT_EXPLAINER.md) preserves historical hackathon
+notes and contains descriptions superseded by the current implementation guides.

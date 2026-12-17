@@ -7,8 +7,12 @@ Generates Failure Autopsies and provides complete deterministic replay traces.
 import os
 import json
 import time
+from copy import deepcopy
+import tempfile
+from threading import Lock, RLock
 from typing import Dict, Any, List, Optional
-from datetime import datetime
+from datetime import datetime, date, timezone
+from decimal import Decimal
 from .models import (
     SessionTrace,
     StepRecord,
@@ -16,19 +20,32 @@ from .models import (
     ToolCallRecord,
     FailureAutopsy,
     ContextBreakdown,
+    LLMCallRecord,
 )
 
 # Model pricing table per 1M tokens (USD)
 PRICING_TABLE = {
-    "gemini-3.6-flash": {"input_per_million": 0.10, "output_per_million": 0.40},
+    # Standard paid-tier list rates verified 2026-12-14. Not an invoice;
+    # free tiers, promotions, taxes and other provider charges are excluded.
+    "gemini-3.6-flash": {"input_per_million": 0.75, "output_per_million": 3.75, "cached_per_million": 0.075},
     "gemini-1.5-pro": {"input_per_million": 3.50, "output_per_million": 10.50},
     "gemini-1.5-flash": {"input_per_million": 0.075, "output_per_million": 0.30},
     "gpt-4o": {"input_per_million": 2.50, "output_per_million": 10.00},
 }
 
 
+def get_pricing(model_name: str, on_date=None):
+    if model_name not in PRICING_TABLE:
+        raise ValueError(f"No configured pricing for model {model_name}")
+    pricing = dict(PRICING_TABLE[model_name])
+    # Published end of introductory rates; persist computed costs on each call.
+    if model_name == "gemini-3.6-flash" and (on_date or datetime.now(timezone.utc).date()) >= date(2027, 1, 1):
+        pricing = {key: value * 2 for key, value in pricing.items()}
+    return pricing
+
+
 def estimate_tokens(text: str) -> int:
-    """Accurate token estimator based on typical BPE tokenizer heuristics."""
+    """Character heuristic for display/fixtures, never a production budget gate."""
     if not text:
         return 0
     # Average ~3.8 characters per token for typical English text + code/JSON
@@ -40,6 +57,13 @@ class Tracer:
         self.trace_dir = trace_dir
         os.makedirs(self.trace_dir, exist_ok=True)
         self.active_sessions: Dict[str, SessionTrace] = {}
+        self._session_locks = {}
+        self._locks_guard = Lock()
+
+    def session_lock(self, session_id: str):
+        """Serialize updates to a conversation within this server process."""
+        with self._locks_guard:
+            return self._session_locks.setdefault(session_id, RLock())
 
     def start_session(
         self,
@@ -49,7 +73,7 @@ class Tracer:
         model_name: str = "gemini-1.5-pro",
     ) -> SessionTrace:
         """Initializes a new traceable session."""
-        pricing = PRICING_TABLE.get(model_name, PRICING_TABLE["gemini-1.5-pro"])
+        pricing = get_pricing(model_name)
         pricing_str = f"{model_name} (${pricing['input_per_million']:.2f}/1M in, ${pricing['output_per_million']:.2f}/1M out)"
         
         session = SessionTrace(
@@ -69,10 +93,10 @@ class Tracer:
         self, model_name: str, prompt_tokens: int, completion_tokens: int
     ) -> float:
         """Calculates exact cost in USD based on token counts."""
-        pricing = PRICING_TABLE.get(model_name, PRICING_TABLE["gemini-1.5-pro"])
+        pricing = get_pricing(model_name)
         cost_in = (prompt_tokens / 1_000_000.0) * pricing["input_per_million"]
         cost_out = (completion_tokens / 1_000_000.0) * pricing["output_per_million"]
-        return round(cost_in + cost_out, 6)
+        return round(cost_in + cost_out, 12)
 
     def record_step(
         self,
@@ -90,6 +114,7 @@ class Tracer:
         living_memory: Optional[Dict[str, Any]] = None,
         prompt_tokens_override: Optional[int] = None,
         completion_tokens_override: Optional[int] = None,
+        llm_calls: Optional[List[LLMCallRecord]] = None,
     ) -> StepRecord:
         """Records an immutable step into the session trace."""
         session = self.active_sessions.get(session_id)
@@ -104,7 +129,24 @@ class Tracer:
         step_cost = self.calculate_cost(
             session.model_name, prompt_tokens, completion_tokens
         )
-        cumulative_cost = round(session.total_cost_usd + step_cost, 6)
+        input_cost = output_cost = None
+        cost_basis = "legacy_estimate"
+        if llm_calls is not None:
+            prompt_tokens = sum(c.prompt_tokens for c in llm_calls)
+            completion_tokens = sum(c.completion_tokens for c in llm_calls)
+            for call in llm_calls:
+                pricing = get_pricing(call.model)
+                cached = min(call.cached_input_tokens, call.prompt_tokens)
+                call.input_cost_usd = float((
+                    Decimal(call.prompt_tokens-cached)*Decimal(str(pricing['input_per_million']))
+                    + Decimal(cached)*Decimal(str(pricing.get('cached_per_million', pricing['input_per_million'])))
+                ) / Decimal(1_000_000))
+                call.output_cost_usd = float(Decimal(call.completion_tokens)*Decimal(str(pricing['output_per_million']))/Decimal(1_000_000))
+            input_cost = round(sum(c.input_cost_usd for c in llm_calls), 12)
+            output_cost = round(sum(c.output_cost_usd for c in llm_calls), 12)
+            step_cost = round(input_cost + output_cost, 12)
+            cost_basis = "list_price_estimate" if all(c.usage_source == "provider" for c in llm_calls) else "incomplete_or_estimated_usage"
+        cumulative_cost = round(session.total_cost_usd + step_cost, 12)
 
         if context_breakdown is None:
             context_breakdown = ContextBreakdown(
@@ -113,7 +155,7 @@ class Tracer:
             )
 
         if living_memory is not None:
-            session.living_memory = living_memory
+            session.living_memory = deepcopy(living_memory)
 
         step = StepRecord(
             step_id=step_id,
@@ -132,7 +174,9 @@ class Tracer:
             tool_calls=tool_calls or [],
             context_breakdown=context_breakdown,
             autopsy=autopsy,
-            living_memory_snapshot=session.living_memory.copy(),
+            living_memory_snapshot=deepcopy(session.living_memory),
+            llm_calls=llm_calls or [], input_cost_usd=input_cost,
+            output_cost_usd=output_cost, cost_basis=cost_basis,
         )
 
         session.steps.append(step)
@@ -143,12 +187,14 @@ class Tracer:
         session.total_cost_usd = cumulative_cost
         session.total_latency_ms = round(session.total_latency_ms + latency_ms, 2)
 
-        if context_breakdown.pruned_tokens > 0:
-            session.tokens_saved += context_breakdown.pruned_tokens
-            savings_usd = (context_breakdown.pruned_tokens / 1_000_000.0) * PRICING_TABLE[
-                session.model_name
-            ]["input_per_million"]
-            session.cost_saved_usd = round(session.cost_saved_usd + savings_usd, 6)
+        # Count each prepared model request once. Workflow summaries may reuse
+        # context breakdowns, so those snapshots must never increment savings.
+        if llm_calls:
+            for call in llm_calls:
+                saved = call.context_breakdown.pruned_tokens
+                session.tokens_saved += saved
+                rate = get_pricing(call.model)["input_per_million"]
+                session.cost_saved_usd = round(session.cost_saved_usd + saved/1_000_000*rate, 12)
 
         self.save_trace(session)
         return step
@@ -221,8 +267,17 @@ class Tracer:
     def save_trace(self, session: SessionTrace):
         """Persists session trace to JSON file."""
         file_path = os.path.join(self.trace_dir, f"{session.session_id}.json")
-        with open(file_path, "w", encoding="utf-8") as f:
-            f.write(session.model_dump_json(indent=2))
+        # Replace the complete document so an interrupted write cannot truncate it.
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.trace_dir,
+                                             suffix=".tmp", delete=False) as f:
+                temp_path = f.name
+                f.write(session.model_dump_json(indent=2))
+            os.replace(temp_path, file_path)
+        finally:
+            if temp_path and os.path.exists(temp_path):
+                os.remove(temp_path)
 
 
 # Global Tracer singleton

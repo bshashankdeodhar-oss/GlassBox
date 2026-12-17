@@ -40,11 +40,16 @@ export const ContextFlamegraph: React.FC<ContextFlamegraphProps> = ({
             <span>{totalPct.toFixed(1)}% CAPACITY</span>
           </div>
           <span className="text-xs text-[#999999] mono">
-            {breakdown.total_tokens}/{budget} TOKENS
+            {breakdown.total_tokens} IN + {breakdown.reserved_output_tokens || 0} OUT / {budget}
           </span>
         </div>
       </div>
 
+      <p className="text-[10px] text-[#999999] mono mb-2">
+        Total: {breakdown.count_source || 'estimated'} count. Sections are estimates.
+        {' '}{breakdown.safety_margin_tokens ?? 32} safety tokens reserved.
+        {' '}{breakdown.dropped_context_items || 0} optional items omitted.
+      </p>
       {/* Stacked Flamegraph Progress Bar */}
       <div className="space-y-2 mb-3">
         <div className="w-full h-6 bg-black/80 rounded-lg overflow-hidden flex border border-white/10 p-0.5">

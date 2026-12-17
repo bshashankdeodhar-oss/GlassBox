@@ -9,6 +9,14 @@ from .models import ContextBreakdown
 from .tracer import estimate_tokens
 
 
+class ContextBudgetError(ValueError):
+    """Required input cannot fit the configured input + output budget."""
+
+
+class TokenCountUnavailable(RuntimeError):
+    """Provider token preflight failed; no generation request was sent."""
+
+
 class ContextEngine:
     def __init__(self, budget_limit: int = 4000):
         self.budget_limit = budget_limit
@@ -154,63 +162,70 @@ class ContextEngine:
 
         return drift_score, action
 
-    def assemble_optimized_prompt(
-        self,
-        system_prompt: str,
-        living_memory: Dict[str, Any],
-        tool_outputs: List[Dict[str, Any]],
-        conversation_turns: List[Dict[str, str]],
-    ) -> Tuple[str, ContextBreakdown]:
-        """
-        Executes complete context engineering pipeline:
-        1. Evicts dead tool payloads.
-        2. Progressively compacts older turns into living memory.
-        3. Formats prompt within strict token bounds.
-        """
-        # Step 1: Evict stale tools
-        optimized_tools, tool_tokens_saved = self.evict_stale_tool_outputs(tool_outputs)
+    def fit_prompt(self, required_prompt, optional_parts=(), system_instruction="",
+                   max_output_tokens=800, counter=None):
+        """Drop optional items in supplied order; never truncate required input.
 
-        # Step 2: Progressive compaction if window exceeds threshold
-        window_text = "\n".join(t.get("content", "") for t in conversation_turns)
-        if estimate_tokens(window_text) > self.window_budget:
-            recent_turns, updated_memory, turns_saved = self.progressive_compact(
-                conversation_turns, living_memory, max_turns_retained=4
+        counter counts the complete prompt AND external system instruction.
+        Production uses the provider counter; local callers use a labeled estimate.
+        """
+        if max_output_tokens < 1 or self.budget_limit <= max_output_tokens + 32:
+            raise ContextBudgetError("Output reservation leaves no input budget.")
+        count = counter or (lambda prompt, system: estimate_tokens(prompt) + estimate_tokens(system))
+        parts = list(optional_parts)
+        def render():
+            return "\n\n".join([text for _, text in parts] + [required_prompt])
+        limit = self.budget_limit - max_output_tokens - 32
+        required_count = count(required_prompt, system_instruction)
+        if required_count > limit:
+            raise ContextBudgetError(
+                f"Required request uses {required_count} input tokens; only {limit} fit "
+                f"after reserving {max_output_tokens} output tokens and 32 safety tokens. "
+                "Shorten the message or system instructions."
             )
-        else:
-            recent_turns = conversation_turns
-            updated_memory = living_memory
-            turns_saved = 0
-
-        # Assemble prompt text
-        prompt_parts = [
-            f"=== SYSTEM INSTRUCTIONS ===\n{system_prompt}\n",
-            f"=== LIVING EPISODIC MEMORY (EXTRACTED FACTS) ===\n{str(updated_memory)}\n",
-        ]
-
-        if optimized_tools:
-            tool_texts = [
-                f"[{t.get('tool_name')}]: {t.get('output')}" for t in optimized_tools
-            ]
-            prompt_parts.append(f"=== TOOL RESULTS ===\n" + "\n\n".join(tool_texts) + "\n")
-
-        prompt_parts.append("=== RECENT CONVERSATION ===\n")
-        for turn in recent_turns:
-            role = turn.get("role", "user").upper()
-            prompt_parts.append(f"{role}: {turn.get('content', '')}")
-
-        final_prompt = "\n".join(prompt_parts)
-
-        # Build final breakdown
-        breakdown = self.analyze_context(
-            system_prompt=system_prompt,
-            living_memory=updated_memory,
-            tool_outputs=optimized_tools,
-            conversation_turns=recent_turns,
+        prompt = render()
+        original_count = tokens = count(prompt, system_instruction)
+        dropped = 0
+        while tokens > limit:
+            amount = max(1, len(parts) // 4)
+            parts = parts[amount:]
+            dropped += amount
+            prompt = render()
+            tokens = count(prompt, system_instruction)
+        # Component values are estimates; total is the complete request count.
+        sizes = {"memory": 0, "tools": 0, "history": 0}
+        for category, text in parts:
+            sizes[category] = sizes.get(category, 0) + estimate_tokens(text)
+        breakdown = ContextBreakdown(
+            system_tokens=estimate_tokens(system_instruction),
+            memory_tokens=sizes["memory"], tool_buffer_tokens=sizes["tools"],
+            active_window_tokens=sizes["history"] + estimate_tokens(required_prompt),
+            total_tokens=tokens, budget_limit=self.budget_limit,
+            reserved_output_tokens=max_output_tokens, safety_margin_tokens=32,
+            count_source="provider" if counter else "estimated",
+            dropped_context_items=dropped, pruned_tokens=max(0, original_count-tokens),
+            utilization_pct=round((tokens+max_output_tokens+32)/self.budget_limit*100, 1),
         )
-        breakdown.pruned_tokens = tool_tokens_saved + turns_saved
-        breakdown.evicted_tool_payload_tokens = tool_tokens_saved
+        return prompt, breakdown
 
-        return final_prompt, breakdown
+    def context_parts(self, living_memory, tool_outputs, conversation_turns):
+        # Evict tool buffers first, then oldest dialogue, then memory entries.
+        # The final/current message is required and supplied by the caller.
+        return (
+            [("tools", f"=== TOOL RESULTS ===\n[{t.get('tool_name')}]: {t.get('output')}")
+             for t in tool_outputs]
+            + [("history", f"{t.get('role', 'user').upper()}: {t.get('content', '')}")
+               for t in conversation_turns[:-1]]
+            + [("memory", f"=== LIVING MEMORY ===\n{k}: {v}") for k, v in living_memory.items()]
+        )
+
+    def assemble_optimized_prompt(self, system_prompt, living_memory, tool_outputs,
+                                  conversation_turns, max_output_tokens=800, counter=None):
+        current = conversation_turns[-1] if conversation_turns else {"role": "user", "content": ""}
+        required = f"=== RECENT CONVERSATION ===\n{current['role'].upper()}: {current['content']}"
+        return self.fit_prompt(required,
+            self.context_parts(living_memory, tool_outputs, conversation_turns),
+            system_prompt, max_output_tokens, counter)
 
 
 # Global context engine

@@ -26,17 +26,15 @@ export const TimeMachineScrubber: React.FC<TimeMachineScrubberProps> = ({
     let timer: any;
     if (isPlaying) {
       timer = setInterval(() => {
-        onSelectStep((prev) => {
-          if (prev >= steps.length - 1) {
-            setIsPlaying(false);
-            return prev;
-          }
-          return prev + 1;
-        });
+        if (activeStepIndex >= steps.length - 1) {
+          setIsPlaying(false);
+        } else {
+          onSelectStep(activeStepIndex + 1);
+        }
       }, 1600);
     }
     return () => clearInterval(timer);
-  }, [isPlaying, steps.length, onSelectStep]);
+  }, [isPlaying, activeStepIndex, steps.length, onSelectStep]);
 
   if (steps.length === 0) return null;
 

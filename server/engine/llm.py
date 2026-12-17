@@ -137,64 +137,72 @@ class LLMClient:
         self.model = model
         self.client = genai.Client(api_key=self.api_key)
 
-    def generate(
-        self,
-        prompt: str,
-        system_instruction: Optional[str] = None,
-        temperature: float = 0.3,
-        max_output_tokens: int = 1024,
-    ) -> Dict[str, Any]:
-        """
-        Calls Gemini and returns response text + usage metadata.
-        If Gemini returns a 429 quota error or network drop, the Graceful Resilience
-        Engine activates to ensure uninterrupted demo capability and zero pipeline crashes.
-        """
+    def count_input_tokens(self, prompt, system_instruction=None, model=None):
+        from .context_engine import TokenCountUnavailable
+        try:
+            chosen_model = model or self.model
+            request = {
+                "model": chosen_model if chosen_model.startswith("models/") else f"models/{chosen_model}",
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            }
+            if system_instruction:
+                request["systemInstruction"] = {"parts": [{"text": system_instruction}]}
+            # The Developer API SDK rejects CountTokensConfig.system_instruction.
+            # Its public extra_body option exposes the REST API's complete
+            # generateContentRequest, so the counted input matches generation.
+            result = self.client.models.count_tokens(
+                model=chosen_model, contents=None,
+                config=genai.types.CountTokensConfig(http_options=genai.types.HttpOptions(
+                    extra_body={"generateContentRequest": request}, timeout=10000)),
+            )
+            if result.total_tokens is None or result.total_tokens < 0:
+                raise ValueError("Provider returned no token count")
+            return int(result.total_tokens)
+        except Exception as exc:
+            raise TokenCountUnavailable("Cannot verify the context budget; generation was not sent.") from exc
+
+    def generate(self, prompt, system_instruction=None, temperature=0.3,
+                 max_output_tokens=1024, model=None, budget_limit=4000):
+        from .context_engine import ContextBudgetError
+        chosen_model = model or self.model
+        # Outside the fallback handler: budget errors must never become fake success.
+        input_count = self.count_input_tokens(prompt, system_instruction, chosen_model)
+        if input_count + max_output_tokens + 32 > budget_limit:
+            raise ContextBudgetError("Complete request exceeds the context budget including output reservation.")
         try:
             config = genai.types.GenerateContentConfig(
-                temperature=temperature,
-                max_output_tokens=max_output_tokens,
+                temperature=temperature, max_output_tokens=max_output_tokens,
+                system_instruction=system_instruction or None,
             )
-            if system_instruction:
-                config.system_instruction = system_instruction
-
             response = self.client.models.generate_content(
-                model=self.model,
-                contents=prompt,
-                config=config,
+                model=chosen_model, contents=prompt, config=config,
             )
-
-            # Extract token usage from response metadata
             usage = response.usage_metadata
-            prompt_tokens = usage.prompt_token_count if usage else _estimate_tokens(prompt)
-            completion_tokens = usage.candidates_token_count if usage else _estimate_tokens(response.text or "")
-
+            visible = getattr(usage, "candidates_token_count", None)
+            thoughts = getattr(usage, "thoughts_token_count", 0) or 0
+            prompt_count = getattr(usage, "prompt_token_count", None)
+            measured = prompt_count is not None and visible is not None
+            p_tokens = prompt_count if prompt_count is not None else input_count
+            c_tokens = (visible if visible is not None else _estimate_tokens(response.text or "")) + thoughts
             return {
-                "text": response.text or "",
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": (prompt_tokens + completion_tokens),
-                "model": self.model,
+                "text": response.text or "", "prompt_tokens": p_tokens,
+                "completion_tokens": c_tokens, "thinking_tokens": thoughts,
+                "cached_input_tokens": getattr(usage, "cached_content_token_count", 0) or 0,
+                "total_tokens": p_tokens + c_tokens, "model": chosen_model,
+                "usage_source": "provider" if measured else "estimated",
                 "is_fallback": False,
             }
-
-        except Exception as e:
-            err_str = str(e)
-            # Graceful Resilience: Self-heal when 429 quota exhausted or network error occurs
-            fallback_text = _synthesize_fallback(prompt, err_str)
-            p_tokens = _estimate_tokens(prompt)
-            c_tokens = _estimate_tokens(fallback_text)
-
+        except Exception as exc:
+            # Failed API requests have no confirmed usage. Local fallback text is
+            # not a provider completion and must never accrue invented API tokens.
             return {
-                "text": fallback_text,
-                "prompt_tokens": p_tokens,
-                "completion_tokens": c_tokens,
-                "total_tokens": (p_tokens + c_tokens),
-                "model": self.model,
-                "is_fallback": True,
-                "fallback_reason": f"Self-Healed: External API unavailable ({err_str[:80]})",
+                "text": _synthesize_fallback(prompt, str(exc)),
+                "prompt_tokens": 0, "completion_tokens": 0, "thinking_tokens": 0,
+                "cached_input_tokens": 0, "total_tokens": 0, "model": chosen_model,
+                "usage_source": "unavailable", "is_fallback": True,
+                "fallback_reason": f"External API failed: {str(exc)[:160]}",
             }
 
 
 # Global LLM client singleton
 global_llm = LLMClient()
-

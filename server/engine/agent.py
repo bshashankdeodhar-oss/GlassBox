@@ -8,10 +8,11 @@ Every LLM call goes through the real Gemini 3.6 Flash API.
 import time
 import json
 import re
+from copy import deepcopy
 from typing import Dict, Any, List, Optional
-from .models import StepStatus, ToolCallRecord, ContextBreakdown, FailureAutopsy
-from .tracer import Tracer, global_tracer, estimate_tokens
-from .context_engine import ContextEngine, global_context_engine
+from .models import StepStatus, ToolCallRecord, ContextBreakdown, FailureAutopsy, ConversationMessage, LLMCallRecord
+from .tracer import Tracer, global_tracer, estimate_tokens, PRICING_TABLE
+from .context_engine import ContextEngine, global_context_engine, ContextBudgetError, TokenCountUnavailable
 from .tools import ToolRegistry, global_tools
 from .llm import LLMClient, global_llm
 
@@ -75,13 +76,80 @@ class GlassBoxAgent:
         context_engine: Optional[ContextEngine] = None,
         tool_registry: Optional[ToolRegistry] = None,
         llm: Optional[LLMClient] = None,
+        context_policy: str = "managed",
     ):
         self.tracer = tracer or global_tracer
         self.context_engine = context_engine or global_context_engine
         self.tools = tool_registry or global_tools
         self.llm = llm or global_llm
+        if context_policy not in {"managed", "recent_history"}:
+            raise ValueError("Unknown context policy")
+        self.context_policy = context_policy
+
+    def _context_parts(self, memory, tools, conversation):
+        if self.context_policy == "recent_history":
+            return self.context_engine.context_parts({}, tools, conversation)
+        # Keep six previous messages plus structured memory. The disk archive
+        # remains complete, and every model call still passes the budget gate.
+        recent = conversation[-7:]
+        return self.context_engine.context_parts(memory, tools, recent)
+
+    def _generate(self, session_id, purpose, prompt, system_instruction=None,
+                  max_output_tokens=1024, optional_parts=(), temperature=0.3):
+        model = self.tracer.get_trace(session_id).model_name
+        if model not in PRICING_TABLE:
+            raise ContextBudgetError(f"No pricing configured for model '{model}'.")
+        counter_method = getattr(self.llm, "count_input_tokens", None)
+        counter = (lambda p, s: counter_method(p, s, model=model)) if counter_method else None
+        started = time.perf_counter()
+        prepared, budget = self.context_engine.fit_prompt(
+            prompt, optional_parts, system_instruction or "", max_output_tokens, counter)
+        if purpose == "synthesis":
+            self.tracer.record_step(session_id, "CONTEXT_MAINTENANCE", "Verified synthesis context",
+                f"Omitted {budget.dropped_context_items} optional context items; full archive retained.",
+                context_breakdown=budget, llm_calls=[])
+        result = self.llm.generate(prompt=prepared, system_instruction=system_instruction,
+            max_output_tokens=max_output_tokens, temperature=temperature, model=model,
+            budget_limit=self.context_engine.budget_limit)
+        fallback = result.get("is_fallback", False)
+        result["_call"] = LLMCallRecord(
+            purpose=purpose, model=result.get("model", model), raw_prompt=prepared,
+            system_instruction=system_instruction, raw_response=result["text"],
+            prompt_tokens=0 if fallback else result.get("prompt_tokens", budget.total_tokens),
+            completion_tokens=0 if fallback else result.get("completion_tokens", estimate_tokens(result["text"])),
+            thinking_tokens=result.get("thinking_tokens", 0),
+            cached_input_tokens=result.get("cached_input_tokens", 0),
+            usage_source=result.get("usage_source", "provider"),
+            is_fallback=fallback, fallback_reason=result.get("fallback_reason"),
+            latency_ms=(time.perf_counter()-started)*1000, context_breakdown=budget,
+        )
+        # Persist immediately: later budget rejection must not erase earlier usage.
+        self.tracer.record_step(session_id, "LLM_CALL", f"Model call: {purpose}",
+            result.get("fallback_reason", "Provider generation; cost is a list-price estimate."),
+            status=StepStatus.WARNING if fallback else StepStatus.SUCCESS,
+            raw_prompt=prepared, raw_response=result["text"],
+            context_breakdown=budget, llm_calls=[result["_call"]])
+        return result
 
     def execute_workflow(
+        self,
+        session_id: str,
+        user_objective: str,
+        system_prompt: Optional[str] = None,
+        living_memory: Optional[Dict[str, Any]] = None,
+        simulate_failure_mode: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        with self.tracer.session_lock(session_id):
+            try:
+                return self._execute_workflow(
+                    session_id, user_objective, system_prompt, living_memory, simulate_failure_mode
+                )
+            except (ContextBudgetError, TokenCountUnavailable) as exc:
+                self.tracer.record_step(session_id, "BUDGET_REJECTED", "Request blocked before generation",
+                    str(exc), status=StepStatus.FAILED, llm_calls=[])
+                raise
+
+    def _execute_workflow(
         self,
         session_id: str,
         user_objective: str,
@@ -94,11 +162,19 @@ class GlassBoxAgent:
         complete tracing, and context governance.
         """
         sys_prompt = system_prompt or SYSTEM_PROMPT
-        memory = living_memory.copy() if living_memory else {
+        session = self.tracer.get_trace(session_id)
+        if session is None:
+            session = self.tracer.start_session(session_id, title=user_objective[:80])
+        saved_memory = living_memory if living_memory is not None else session.living_memory
+        memory = deepcopy(saved_memory) if saved_memory else {
             "target_entity": "TECHNOVA CORP",
             "fiscal_year": 2024,
             "research_phase": "DUE_DILIGENCE_INITIALIZATION"
         }
+        if self.context_policy == "recent_history":
+            memory = {}
+        conversation = [turn.model_dump() for turn in session.conversation_turns]
+        conversation.append({"role": "user", "content": user_objective})
 
         # =====================================================================
         # STEP 1: PLANNING — Real Gemini call to generate execution plan
@@ -112,12 +188,13 @@ class GlassBoxAgent:
         plan_prompt = (
             f"You are an AI planning agent. Given the user's objective, create a concise numbered execution plan.\n\n"
             f"User Objective: {user_objective}\n"
-            f"Living Memory State: {json.dumps(memory)}\n"
             f"Available Tools: financial_database_query, web_search_rag, metric_calculator\n\n"
             f"Generate a 3-4 step execution plan. Be concise — max 4 lines."
         )
 
-        plan_result = self.llm.generate(prompt=plan_prompt, system_instruction=sys_prompt, max_output_tokens=256)
+        plan_result = self._generate(session_id, "planning", plan_prompt,
+            system_instruction=sys_prompt, max_output_tokens=256,
+            optional_parts=self._context_parts(memory, [], conversation))
         plan_response = plan_result["text"]
         latency_1 = (time.time() - t0) * 1000
 
@@ -125,7 +202,7 @@ class GlassBoxAgent:
             system_prompt=sys_prompt,
             living_memory=memory,
             tool_outputs=[],
-            conversation_turns=[{"role": "user", "content": user_objective}],
+            conversation_turns=conversation,
         )
 
         self.tracer.record_step(
@@ -133,14 +210,13 @@ class GlassBoxAgent:
             step_type="PLAN",
             title="Strategic Planning & Drift Analysis",
             description=f"Parsed user objective via Gemini. Context Drift Score: {drift_score} ({drift_action})",
-            status=StepStatus.SUCCESS,
-            raw_prompt=plan_prompt,
+            status=StepStatus.WARNING if plan_result["_call"].is_fallback else StepStatus.SUCCESS,
+            raw_prompt=plan_result["_call"].raw_prompt,
             raw_response=plan_response,
             context_breakdown=breakdown_1,
             latency_ms=latency_1,
             living_memory=memory,
-            prompt_tokens_override=plan_result.get("prompt_tokens"),
-            completion_tokens_override=plan_result.get("completion_tokens"),
+            llm_calls=[],
         )
 
         # =====================================================================
@@ -154,13 +230,15 @@ class GlassBoxAgent:
         tools_to_call = self._decide_tools(user_objective)
 
         for tool_name, tool_args in tools_to_call:
+            tool_started = time.perf_counter()
             tool_res = self.tools.execute(tool_name, tool_args)
+            tool_latency = (time.perf_counter()-tool_started)*1000
             raw_str = json.dumps(tool_res)
             raw_tokens = estimate_tokens(raw_str)
 
             # Use Gemini to distill the tool output into a compact summary
-            distill_prompt = f"Distill this tool output into one concise sentence of key facts:\n{raw_str[:1500]}"
-            distill_result = self.llm.generate(prompt=distill_prompt, max_output_tokens=100)
+            distill_prompt = f"Distill this tool output into one concise sentence of key facts (first 1500 characters shown; truncated={len(raw_str)>1500}):\n{raw_str[:1500]}"
+            distill_result = self._generate(session_id, f"distillation:{tool_name}", distill_prompt, max_output_tokens=100)
             distilled = distill_result["text"].strip()
 
             tool_records.append(
@@ -171,37 +249,44 @@ class GlassBoxAgent:
                     distilled_output=distilled,
                     raw_tokens=raw_tokens,
                     distilled_tokens=estimate_tokens(distilled),
-                    latency_ms=120.0,
-                    status="OK",
+                    latency_ms=tool_latency,
+                    status="FALLBACK" if distill_result["_call"].is_fallback else "OK",
                 )
             )
             tool_outputs.append({"tool_name": tool_name, "output": tool_res})
 
+        memory_fallback = False
         # Use Gemini to extract key facts into living memory
-        memory_prompt = (
-            f"From these tool results, extract 3-5 key factual data points as key:value pairs.\n"
-            f"Tools: {json.dumps([{'tool': t.tool_name, 'output': t.distilled_output} for t in tool_records])}\n"
-            f"Return ONLY a JSON object with string keys and string values. No markdown, no explanation."
-        )
-        memory_result = self.llm.generate(prompt=memory_prompt, max_output_tokens=200)
-        try:
-            # Try to parse LLM-extracted facts
-            extracted_text = memory_result["text"].strip()
-            # Handle markdown code blocks
-            if extracted_text.startswith("```"):
-                extracted_text = extracted_text.split("\n", 1)[1].rsplit("```", 1)[0].strip()
-            extracted_facts = json.loads(extracted_text)
-            if isinstance(extracted_facts, dict):
-                memory.update(extracted_facts)
-        except (json.JSONDecodeError, ValueError):
-            # Fallback: manual extraction
-            memory["last_query"] = user_objective[:80]
+        if self.context_policy == "managed":
+            memory_prompt = (
+                f"From these tool results, extract 3-5 key factual data points as key:value pairs.\n"
+                f"Also retain explicit user-provided facts and preferences from the conversation. "
+                f"Distinguish user statements from tool evidence; do not invent facts.\n"
+                f"Current user message: {user_objective}\n"
+                f"Return ONLY a JSON object with string keys and string values. No markdown, no explanation."
+            )
+            memory_result = self._generate(session_id, "memory_extraction", memory_prompt, max_output_tokens=200,
+                optional_parts=self._context_parts(memory,
+                    [{"tool_name": t.tool_name, "output": t.distilled_output} for t in tool_records], conversation))
+            memory_fallback = memory_result["_call"].is_fallback
+            try:
+                # Try to parse LLM-extracted facts
+                extracted_text = memory_result["text"].strip()
+                # Handle markdown code blocks
+                if extracted_text.startswith("```"):
+                    extracted_text = extracted_text.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+                extracted_facts = json.loads(extracted_text)
+                if isinstance(extracted_facts, dict):
+                    memory.update(extracted_facts)
+            except (json.JSONDecodeError, ValueError):
+                # Fallback: manual extraction
+                memory["last_query"] = user_objective[:80]
 
         breakdown_2 = self.context_engine.analyze_context(
             system_prompt=sys_prompt,
             living_memory=memory,
             tool_outputs=tool_outputs,
-            conversation_turns=[{"role": "user", "content": user_objective}],
+            conversation_turns=conversation,
         )
 
         latency_2 = (time.time() - t0) * 1000
@@ -210,8 +295,9 @@ class GlassBoxAgent:
             step_type="TOOL_EXECUTION",
             title="Multi-Tool Intelligence Gathering",
             description=f"Executed {len(tools_to_call)} tools. Gemini extracted key facts to living memory.",
-            status=StepStatus.SUCCESS,
+            status=StepStatus.WARNING if any(t.status == "FALLBACK" for t in tool_records) or memory_fallback else StepStatus.SUCCESS,
             tool_calls=tool_records,
+            llm_calls=[],
             context_breakdown=breakdown_2,
             latency_ms=latency_2,
             living_memory=memory,
@@ -327,7 +413,7 @@ class GlassBoxAgent:
                 f"{{\"reflection\": \"<1-sentence error diagnosis and corrective action>\", \"corrected_arguments\": {{\"mode\": \"compact\"}}}}"
             )
 
-            reflection_result = self.llm.generate(prompt=reflection_prompt, max_output_tokens=256)
+            reflection_result = self._generate(session_id, "reflection", reflection_prompt, max_output_tokens=256)
             reflection_text = reflection_result["text"]
 
             # Parse reflection and corrected arguments
@@ -394,39 +480,20 @@ class GlassBoxAgent:
                 living_memory=memory,
                 raw_prompt=reflection_prompt,
                 raw_response=reflection_text,
+                llm_calls=[],
             )
 
 
-        # =====================================================================
-        # STEP 3/4: CONTEXT ENGINEERING — Real context optimization
-        # =====================================================================
-        t0 = time.time()
-        optimized_prompt, breakdown_final = self.context_engine.assemble_optimized_prompt(
-            system_prompt=sys_prompt,
-            living_memory=memory,
-            tool_outputs=tool_outputs,
-            conversation_turns=[{"role": "user", "content": user_objective}],
-        )
-
-        latency_ce = (time.time() - t0) * 1000
-        self.tracer.record_step(
-            session_id=session_id,
-            step_type="CONTEXT_MAINTENANCE",
-            title="Context Assembly & Stale Payload Eviction",
-            description=f"Evicted stale raw payloads. Pruned {breakdown_final.pruned_tokens} tokens while keeping full facts.",
-            status=StepStatus.SUCCESS,
-            context_breakdown=breakdown_final,
-            latency_ms=latency_ce,
-            living_memory=memory,
-        )
-
-        # =====================================================================
-        # STEP 4/5: FINAL SYNTHESIS — Real Gemini call for the answer
-        # =====================================================================
+        # Final synthesis is prepared and checked by the same gate as every
+        # other model call; the archive and stored memory remain unchanged.
         t0 = time.time()
 
-        synthesis_result = self.llm.generate(
-            prompt=optimized_prompt,
+        synthesis_result = self._generate(
+            session_id, "synthesis",
+            prompt=f"=== RECENT CONVERSATION ===\nUSER: {user_objective}",
+            optional_parts=self._context_parts(memory,
+                [{"tool_name": t.tool_name, "output": t.distilled_output} for t in tool_records]
+                + tool_outputs[len(tool_records):], conversation),
             system_instruction=sys_prompt,
             max_output_tokens=800,
             temperature=0.2,
@@ -439,15 +506,23 @@ class GlassBoxAgent:
             step_type="REASONING_SYNTHESIS",
             title="Audited Executive Synthesis",
             description="Generated final synthesized report via Gemini, grounded in verified tools & memory.",
-            status=StepStatus.SUCCESS,
-            raw_prompt=optimized_prompt,
+            status=StepStatus.WARNING if synthesis_result["_call"].is_fallback else StepStatus.SUCCESS,
+            raw_prompt=synthesis_result["_call"].raw_prompt,
             raw_response=final_answer,
-            context_breakdown=breakdown_final,
+            context_breakdown=synthesis_result["_call"].context_breakdown,
             latency_ms=latency_synth,
             living_memory=memory,
-            prompt_tokens_override=synthesis_result.get("prompt_tokens"),
-            completion_tokens_override=synthesis_result.get("completion_tokens"),
+            llm_calls=[],
         )
+
+        # Commit the exchange only after synthesis succeeds. Older traces load with
+        # an empty archive; their saved Living Memory is still restored above.
+        session.conversation_turns.extend([
+            ConversationMessage(role="user", content=user_objective),
+            ConversationMessage(role="assistant", content=final_answer),
+        ])
+        session.living_memory = deepcopy(memory)
+        self.tracer.save_trace(session)
 
         return {
             "session_id": session_id,

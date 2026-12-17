@@ -9,8 +9,7 @@ def seed():
     global_scenarios.run_clean_scenario("demo_clean_run")
     print("Seeding failure autopsy trace...")
     global_scenarios.run_failure_scenario("demo_failure_autopsy")
-    print("Seeding 20-turn benchmark...")
-    global_scenarios.run_20_turn_benchmark("benchmark_20_turns")
+    print("Run the live 20-turn benchmark explicitly from Studio or run_benchmark.py.")
     print("Seeding complete! All traces persisted in server/traces/")
 
 if __name__ == "__main__":

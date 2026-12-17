@@ -1,267 +1,101 @@
 import React from 'react';
-import { 
-  Zap, 
-  ShieldCheck, 
-  Trash2, 
-  ArrowUpRight
-} from 'lucide-react';
 import { BenchmarkReport } from '../types';
 
 interface BenchmarkViewProps {
   report: BenchmarkReport | null;
   onRunBenchmark: () => void;
+  onOpenTrace: (sessionId: string) => void;
   isLoading: boolean;
 }
+const policies = ['recent_history', 'managed'];
+const label = (policy: string) => policy === 'managed' ? 'Managed memory' : 'History baseline';
 
-export const BenchmarkView: React.FC<BenchmarkViewProps> = ({
-  report,
-  onRunBenchmark,
-  isLoading,
-}) => {
-  if (!report) {
-    return (
-      <div className="liquid-glass rounded-2xl p-10 flex flex-col items-center justify-center text-center max-w-2xl mx-auto my-12">
-        <Zap className="w-10 h-10 text-white mb-3" />
-        <h2 className="text-2xl font-serif-instrument italic text-white mb-2">
-          20-Turn Messy Conversation Benchmark
-        </h2>
-        <p className="text-xs text-[#999999] mb-6 leading-relaxed">
-          Subject GlassBox to a grueling 20-turn conversation with topic changes across Financials, M&A, Security, ESG, and Valuation.
-        </p>
-        <button
-          onClick={onRunBenchmark}
-          disabled={isLoading}
-          className="btn-square px-6 py-2.5 text-xs text-black font-semibold gap-1.5"
-        >
-          <span>{isLoading ? 'Running Stress Test...' : 'Run 20-Turn Benchmark'}</span>
-          <ArrowUpRight className="w-4 h-4" />
-        </button>
-      </div>
-    );
-  }
-
-  const maxTokens = Math.max(report.naive_final_tokens, 4500);
-  const chartHeight = 160;
-  const chartWidth = 700;
-
+export const BenchmarkView: React.FC<BenchmarkViewProps> = ({ report, onRunBenchmark, onOpenTrace, isLoading }) => {
+  const totals = policies.map(policy => {
+    let cumulative = 0;
+    return (report?.turns || []).map(turn => {
+      cumulative += turn.outcomes[policy]?.total_tokens || 0;
+      return cumulative;
+    });
+  });
+  const maximum = Math.max(1, ...totals.flat());
   return (
-    <div className="space-y-6 max-w-[1600px] mx-auto pb-12">
-      
-      {/* Top Banner */}
-      <div className="liquid-glass rounded-2xl p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2 mb-1.5">
-            <span className="v-chip v-chip-active text-[10px]">RULE 3 BENCHMARK</span>
-            <span className="v-chip v-chip-pass text-[10px]">20/20 TURNS RESILIENT</span>
-          </div>
-          <h2 className="text-2xl md:text-3xl font-serif-instrument text-white tracking-tight">
-            Stress Test: 20-Turn Messy Conversation <em className="italic">Context Resilience</em>
-          </h2>
-          <p className="text-xs text-[#999999] mt-0.5">
-            Unmanaged Naive Pipeline (Exponential Context Explosion) vs. GlassBox Context Engine (Progressive Compaction)
-          </p>
-        </div>
-
-        <button
-          onClick={onRunBenchmark}
-          disabled={isLoading}
-          className="btn-square px-4 py-2 text-xs text-black font-semibold gap-1.5 shrink-0"
-        >
-          <span>{isLoading ? 'Re-running...' : 'Re-run Benchmark'}</span>
-          <ArrowUpRight className="w-3.5 h-3.5" />
+    <div className="space-y-4 w-full pb-12">
+      <div className="liquid-glass rounded-2xl p-6 space-y-3">
+        <h2 className="text-2xl font-serif-instrument">20-turn agent evaluation</h2>
+        <p className="text-sm text-white/70">
+          Runs both policies through the actual agent with the same model, seeded fictional evidence,
+          and context budget. Measures delayed recall, corrected facts, calculations, and unknown answers.
+          This makes about 140 paid model calls. Default pacing can take 15 minutes or longer.
+        </p>
+        <button disabled={isLoading} onClick={onRunBenchmark} className="btn-square px-4 py-2 text-sm disabled:opacity-40">
+          {isLoading ? 'Evaluation running…' : 'Run live benchmark'}
         </button>
+        {report && <div className="text-xs mono space-y-2">
+          <p>{report.status.toUpperCase()} · {report.completed_evaluations}/40 evaluations · {report.execution_mode}</p>
+          <progress className="w-full" max={40} value={report.completed_evaluations} />
+          <p>{report.model} · budget {report.budget_limit} · dataset {report.dataset_version} · seed {report.seed} · pacing {report.min_call_interval_seconds}s</p>
+          {report.error && <p role="alert" className="text-rose-300">{report.error}</p>}
+        </div>}
       </div>
-
-      {/* Dark Tech Metrics Grid: 56px numbers with tight tracking */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="liquid-glass rounded-2xl p-5 space-y-1">
-          <span className="text-[11px] mono text-[#999999] uppercase tracking-wider block">
-            Token Reduction
-          </span>
-          <div className="flex items-baseline gap-1">
-            <span className="text-5xl font-extrabold text-white mono tracking-[-3.36px]">
-              +{report.percent_savings}
-            </span>
-            <span className="text-base text-[#62c073] mono font-bold">%</span>
-          </div>
-          <span className="text-[11px] text-[#999999] mono block pt-1">
-            {report.total_tokens_saved.toLocaleString()} tokens saved across 20 turns
-          </span>
+      {report && <>
+        <div className="liquid-glass rounded-2xl p-5 text-sm space-y-2">
+          {report.comparison_valid ? <>
+            <p>Measured total-token savings: <strong>{report.token_savings_percent}%</strong></p>
+            <p>List-price cost difference: <strong>${report.cost_savings_usd?.toFixed(6)}</strong></p>
+            <p>Quality and recall preserved against baseline: <strong>{report.quality_preserved ? 'Yes' : 'No'}</strong></p>
+          </> : <p className="text-amber-300">Savings comparison unavailable: both policies must complete with provider-measured usage and no fallbacks. Offline tests are not live evidence.</p>}
+          <p className="text-white/60 text-xs">Negative savings mean the managed policy used more. Accuracy scores measure this dataset’s field rubric and JSON schema, not general language quality.</p>
         </div>
-
-        <div className="liquid-glass rounded-2xl p-5 space-y-1">
-          <span className="text-[11px] mono text-[#999999] uppercase tracking-wider block">
-            Total Cost Saved
-          </span>
-          <div className="flex items-baseline gap-1">
-            <span className="text-5xl font-extrabold text-[#62c073] mono tracking-[-3.36px]">
-              ${report.total_cost_saved_usd.toFixed(4)}
-            </span>
-            <span className="text-xs text-[#999999] mono">USD</span>
-          </div>
-          <span className="text-[11px] text-[#999999] mono block pt-1">
-            GlassBox: ${report.glassbox_total_cost_usd.toFixed(4)} vs Naive: ${report.naive_total_cost_usd.toFixed(4)}
-          </span>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {policies.map(policy => {
+            const s = report.summaries[policy];
+            return <div key={policy} className="liquid-glass rounded-2xl p-5 space-y-2 text-sm">
+              <h3 className="font-bold">{label(policy)}</h3>
+              <p className="text-xs text-white/60">{report.policy_definitions?.[policy]}</p>
+              {s ? <>
+                <p>Answer accuracy: <strong>{s.answer_accuracy_pct}%</strong> ({s.passed_checks}/{s.total_checks} checks)</p>
+                <p>Delayed recall: <strong>{s.recall_accuracy_pct}%</strong> ({s.recall_passed}/{s.recall_checks} facts)</p>
+                <p>Successful turns: {s.successful_turns}/20 · model calls: {s.model_calls}</p>
+                <p>Tokens: {s.total_tokens.toLocaleString()} ({s.prompt_tokens.toLocaleString()} in / {s.completion_tokens.toLocaleString()} out)</p>
+                <p>List-price cost: ${s.cost_usd.toFixed(6)} · elapsed: {(s.latency_ms/1000).toFixed(1)}s</p>
+              </> : <p>Waiting for first evaluation…</p>}
+            </div>;
+          })}
         </div>
-
-        <div className="liquid-glass rounded-2xl p-5 space-y-1">
-          <span className="text-[11px] mono text-[#999999] uppercase tracking-wider block">
-            Turn 20 Context Bound
-          </span>
-          <div className="flex items-baseline gap-1">
-            <span className="text-5xl font-extrabold text-[#52a8ff] mono tracking-[-3.36px]">
-              {report.glassbox_final_tokens}
-            </span>
-            <span className="text-xs text-[#999999] mono">tokens</span>
-          </div>
-          <span className="text-[11px] text-[#999999] mono block pt-1">
-            Strictly bounded (Naive blew past {report.naive_final_tokens} tokens)
-          </span>
-        </div>
-
-        <div className="liquid-glass rounded-2xl p-5 space-y-1">
-          <span className="text-[11px] mono text-[#999999] uppercase tracking-wider block">
-            Living Facts Retained
-          </span>
-          <div className="flex items-baseline gap-1">
-            <span className="text-5xl font-extrabold text-white mono tracking-[-3.36px]">
-              {Object.keys(report.living_memory_final.key_facts || {}).length}
-            </span>
-            <span className="text-xs text-[#999999] mono">entities</span>
-          </div>
-          <span className="text-[11px] text-[#999999] mono block pt-1">
-            100% memory recall across 20 turns
-          </span>
-        </div>
-      </div>
-
-      {/* Bento Feature Card: Token Growth Curve */}
-      <div className="liquid-glass rounded-2xl p-6 space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-xs font-bold text-white uppercase tracking-wider mono">
-              TOKEN ACCUMULATION CURVE (TURNS 1–20)
-            </h3>
-            <p className="text-xs text-[#999999]">
-              Exponential unmanaged context growth vs. bounded GlassBox ceiling
-            </p>
-          </div>
-          <div className="flex items-center gap-4 text-xs mono">
-            <div className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 bg-[#f43f5e] rounded-sm" />
-              <span className="text-[#f43f5e]">Naive Explosion</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 bg-[#52a8ff] rounded-sm" />
-              <span className="text-[#52a8ff]">GlassBox Bounded Context</span>
-            </div>
-          </div>
-        </div>
-
-        {/* SVG Curve */}
-        <div className="w-full pt-4 pb-2">
-          <svg viewBox={`0 0 ${chartWidth} ${chartHeight}`} className="w-full h-48 overflow-visible">
-            <line x1="0" y1={chartHeight * 0.25} x2={chartWidth} y2={chartHeight * 0.25} stroke="rgba(255,255,255,0.06)" strokeDasharray="4" />
-            <line x1="0" y1={chartHeight * 0.50} x2={chartWidth} y2={chartHeight * 0.50} stroke="rgba(255,255,255,0.06)" strokeDasharray="4" />
-            <line x1="0" y1={chartHeight * 0.75} x2={chartWidth} y2={chartHeight * 0.75} stroke="rgba(255,255,255,0.06)" strokeDasharray="4" />
-            
-            {/* Naive Path */}
-            <polyline
-              fill="none"
-              stroke="#f43f5e"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              points={report.turns
-                .map((t, idx) => {
-                  const x = (idx / (report.turns.length - 1)) * chartWidth;
-                  const y = chartHeight - (t.naive_tokens / maxTokens) * chartHeight;
-                  return `${x},${y}`;
-                })
-                .join(' ')}
-            />
-
-            {/* GlassBox Path */}
-            <polyline
-              fill="none"
-              stroke="#52a8ff"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              points={report.turns
-                .map((t, idx) => {
-                  const x = (idx / (report.turns.length - 1)) * chartWidth;
-                  const y = chartHeight - (t.glassbox_tokens / maxTokens) * chartHeight;
-                  return `${x},${y}`;
-                })
-                .join(' ')}
-            />
-
-            {report.turns.map((t, idx) => {
-              const x = (idx / (report.turns.length - 1)) * chartWidth;
-              const yNaive = chartHeight - (t.naive_tokens / maxTokens) * chartHeight;
-              const yGb = chartHeight - (t.glassbox_tokens / maxTokens) * chartHeight;
-              return (
-                <g key={idx}>
-                  <circle cx={x} cy={yNaive} r="3" fill="#f43f5e" />
-                  <circle cx={x} cy={yGb} r="3.5" fill="#52a8ff" />
-                </g>
-              );
-            })}
+        {maximum > 1 && <div className="liquid-glass rounded-2xl p-6">
+          <p className="text-xs mono mb-3">Cumulative recorded tokens across all model calls, including memory extraction</p>
+          <svg viewBox="0 0 700 180" className="w-full h-48" role="img" aria-label="Cumulative token usage for baseline and managed policies">
+            {totals.map((values, index) => <polyline key={index} fill="none" stroke={index ? '#52a8ff' : '#f43f5e'} strokeWidth="2.5"
+              points={values.map((value, i) => `${i/19*700},${180-value/maximum*180}`).join(' ')} />)}
           </svg>
+          <p className="text-xs"><span className="text-rose-400">History baseline</span> · <span className="text-blue-400">Managed memory</span></p>
+        </div>}
+        <div className="liquid-glass rounded-2xl p-5 space-y-3">
+          <h3 className="font-bold">Turn evidence and scoring</h3>
+          {report.turns.map(turn => <details key={turn.turn_number} className="border-b border-white/10 pb-3">
+            <summary className="cursor-pointer text-sm">#{turn.turn_number} · {turn.topic}{turn.recall ? ' · RECALL' : ''} · {policies.map(p => `${label(p)}: ${turn.outcomes[p]?.status || 'pending'}`).join(' / ')}</summary>
+            <p className="text-xs my-3 whitespace-pre-wrap">{turn.user_query}</p>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {policies.map(policy => {
+                const o = turn.outcomes[policy];
+                if (!o) return <p key={policy} className="text-xs">{label(policy)}: pending</p>;
+                return <div key={policy} className="bg-black/50 rounded-xl p-3 text-xs space-y-2">
+                  <p className="font-bold">{label(policy)} · {o.status} · usage {o.usage_valid ? 'verified' : 'incomplete'}</p>
+                  {o.error && <p className="text-rose-300">{o.error}</p>}
+                  <pre className="whitespace-pre-wrap break-words">{o.answer || '(No answer)'}</pre>
+                  <p>{o.total_tokens} tokens · ${o.cost_usd.toFixed(6)} · peak input {o.peak_input_tokens} · {o.omitted_items} budget omissions</p>
+                  <button className="btn-square-outline px-2 py-1" onClick={() => onOpenTrace(o.session_id)}>Inspect execution trace</button>
+                  {o.checks.map(check => <div key={check.field} className={check.passed ? 'text-green-300' : 'text-rose-300'}>
+                    {check.passed ? 'PASS' : 'FAIL'} {check.field}: expected {JSON.stringify(check.expected)}, got {JSON.stringify(check.actual)}
+                    {!check.passed && <span> — {check.reason}</span>}
+                  </div>)}
+                </div>;
+              })}
+            </div>
+          </details>)}
         </div>
-      </div>
-
-      {/* Turn-by-Turn Audit Table */}
-      <div className="liquid-glass rounded-2xl p-6">
-        <h3 className="text-xs font-bold text-white uppercase tracking-wider mono mb-4">
-          20-TURN CONVERSATION AUDIT LOG
-        </h3>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="border-b border-white/10 text-[#999999] font-mono text-[11px]">
-                <th className="py-2 px-3">Turn</th>
-                <th className="py-2 px-3">Topic</th>
-                <th className="py-2 px-3">Inquiry & Topic Pivot</th>
-                <th className="py-2 px-3">Naive</th>
-                <th className="py-2 px-3">GlassBox</th>
-                <th className="py-2 px-3">Tokens Saved</th>
-                <th className="py-2 px-3">Context Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-white/5">
-              {report.turns.map((turn) => (
-                <tr key={turn.turn_number} className="hover:bg-white/[0.02]">
-                  <td className="py-3 px-3 mono font-bold text-[#52a8ff]">#{turn.turn_number}</td>
-                  <td className="py-3 px-3">
-                    <span className="v-chip text-[10px]">{turn.topic}</span>
-                  </td>
-                  <td className="py-3 px-3 max-w-sm">
-                    <div className="text-white font-medium line-clamp-1">{turn.user_query}</div>
-                    <div className="text-[#999999] text-[11px] line-clamp-1 mt-0.5">{turn.agent_reply}</div>
-                  </td>
-                  <td className="py-3 px-3 mono text-[#f43f5e]">{turn.naive_tokens.toLocaleString()}</td>
-                  <td className="py-3 px-3 mono text-white font-bold">{turn.glassbox_tokens.toLocaleString()}</td>
-                  <td className="py-3 px-3 mono text-[#62c073] font-bold">+{turn.tokens_saved.toLocaleString()}</td>
-                  <td className="py-3 px-3 text-[11px] text-[#999999]">
-                    {turn.evicted_items.length > 0 ? (
-                      <span className="text-purple-300 flex items-center gap-1 mono text-[10px]">
-                        <Trash2 className="w-3 h-3 text-purple-400" />
-                        {turn.evicted_items[0]}
-                      </span>
-                    ) : (
-                      <span className="mono text-[10px]">Window OK</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
+      </>}
     </div>
   );
 };

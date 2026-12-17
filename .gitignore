@@ -26,6 +26,7 @@ Thumbs.db
 
 # Traces (generated at runtime)
 server/traces/*.json
+server/benchmarks/*.json
 
 # Logs
 *.log

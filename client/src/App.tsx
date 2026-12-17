@@ -16,6 +16,7 @@ export const App: React.FC = () => {
   const [benchmarkReport, setBenchmarkReport] = useState<BenchmarkReport | null>(null);
   const [isSpecModalOpen, setIsSpecModalOpen] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
 
   // Background Video Ref for 0.5x calm playback rate (Observe spec)
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -31,9 +32,14 @@ export const App: React.FC = () => {
     fetchInitialData();
   }, []);
 
+  useEffect(() => {
+    if (currentTrace) localStorage.setItem('glassbox.sessionId', currentTrace.session_id);
+  }, [currentTrace?.session_id]);
+
   const fetchInitialData = async () => {
     try {
-      const res = await fetch('/api/traces/demo_clean_run');
+      const savedSession = localStorage.getItem('glassbox.sessionId') || 'demo_clean_run';
+      const res = await fetch(`/api/traces/${encodeURIComponent(savedSession)}`);
       if (res.ok) {
         const trace = await res.json();
         setCurrentTrace(trace);
@@ -54,15 +60,18 @@ export const App: React.FC = () => {
 
   const handleRunClean = async () => {
     setIsLoading(true);
+    setError(null);
     setActiveView('trace');
     try {
       const res = await fetch('/api/scenarios/clean', { method: 'POST' });
+      if (!res.ok) throw new Error((await res.json()).detail || `Request failed (${res.status})`);
       if (res.ok) {
         const data = await res.json();
         setCurrentTrace(data.trace);
         setActiveStepIndex(data.trace.steps.length - 1);
       }
     } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
       console.error('Failed to run clean scenario:', e);
     } finally {
       setIsLoading(false);
@@ -71,9 +80,11 @@ export const App: React.FC = () => {
 
   const handleRunFailure = async () => {
     setIsLoading(true);
+    setError(null);
     setActiveView('trace');
     try {
       const res = await fetch('/api/scenarios/failure', { method: 'POST' });
+      if (!res.ok) throw new Error((await res.json()).detail || `Request failed (${res.status})`);
       if (res.ok) {
         const data = await res.json();
         setCurrentTrace(data.trace);
@@ -81,6 +92,7 @@ export const App: React.FC = () => {
         setActiveStepIndex(failureStepIdx !== -1 ? failureStepIdx : data.trace.steps.length - 1);
       }
     } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
       console.error('Failed to run failure scenario:', e);
     } finally {
       setIsLoading(false);
@@ -89,22 +101,52 @@ export const App: React.FC = () => {
 
   const handleRunBenchmark = async () => {
     setIsLoading(true);
+    setError(null);
     setActiveView('benchmark');
     try {
       const res = await fetch('/api/scenarios/benchmark', { method: 'POST' });
-      if (res.ok) {
-        const bench = await res.json();
-        setBenchmarkReport(bench);
-      }
+      if (!res.ok) throw new Error((await res.json()).detail || 'Benchmark could not start');
+      setBenchmarkReport(await res.json());
     } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
       console.error('Failed to run benchmark:', e);
     } finally {
       setIsLoading(false);
     }
   };
 
+  useEffect(() => {
+    if (!benchmarkReport || benchmarkReport.status !== 'running') return;
+    let stopped = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/benchmarks/${benchmarkReport.benchmark_id}`);
+        if (!res.ok) throw new Error('Benchmark progress could not be loaded');
+        const report = await res.json();
+        if (!stopped) setBenchmarkReport(report);
+      } catch (e) {
+        if (!stopped) setError(e instanceof Error ? e.message : String(e));
+      }
+    }, 1500);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [benchmarkReport]);
+
+  const inspectBenchmarkTrace = async (sessionId: string) => {
+    try {
+      const res = await fetch(`/api/traces/${encodeURIComponent(sessionId)}`);
+      if (!res.ok) throw new Error('Trace could not be loaded');
+      const trace = await res.json();
+      setCurrentTrace(trace);
+      setActiveStepIndex(Math.max(0, trace.steps.length - 1));
+      setActiveView('trace');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const handleSendMessage = async (message: string, failureMode?: string) => {
     setIsLoading(true);
+    setError(null);
     try {
       const res = await fetch('/api/chat', {
         method: 'POST',
@@ -115,12 +157,14 @@ export const App: React.FC = () => {
           simulate_failure: failureMode,
         }),
       });
+      if (!res.ok) throw new Error((await res.json()).detail || `Request failed (${res.status})`);
       if (res.ok) {
         const data = await res.json();
         setCurrentTrace(data.trace);
         setActiveStepIndex(data.trace.steps.length - 1);
       }
     } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
       console.error('Failed to send chat message:', e);
     } finally {
       setIsLoading(false);
@@ -174,11 +218,13 @@ export const App: React.FC = () => {
 
         {/* Main Workspace Layout */}
         <main className="flex-1 max-w-[1700px] w-full mx-auto p-4 flex flex-col">
+          {error && <div role="alert" className="mb-3 p-3 rounded-xl border border-red-500/40 bg-black/80 text-red-300 text-sm">{error}</div>}
           {activeView === 'benchmark' ? (
             <BenchmarkView
               report={benchmarkReport}
               onRunBenchmark={handleRunBenchmark}
-              isLoading={isLoading}
+              onOpenTrace={inspectBenchmarkTrace}
+              isLoading={isLoading || benchmarkReport?.status === 'running'}
             />
           ) : (
             <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4">

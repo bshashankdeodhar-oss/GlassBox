@@ -176,6 +176,13 @@ export const DeepInspector: React.FC<DeepInspectorProps> = ({
         {/* 2. RAW PROMPT */}
         {activeTab === 'prompt' && (
           <div className="space-y-3">
+            {step.llm_calls?.map((call, index) => (
+              <div key={index} className="text-xs mono text-white/80 space-y-1">
+                <p>{call.model} · {call.usage_source} usage · {call.thinking_tokens} thinking tokens</p>
+                {call.is_fallback && <p className="text-amber-400">Fallback: {call.fallback_reason}</p>}
+                {call.system_instruction && <pre className="whitespace-pre-wrap">System instructions: {call.system_instruction}</pre>}
+              </div>
+            ))}
             <div className="flex items-center justify-between">
               <span className="text-xs text-[#999999] mono">
                 {step.prompt_tokens} In / {step.completion_tokens} Out
@@ -261,24 +268,25 @@ export const DeepInspector: React.FC<DeepInspectorProps> = ({
         {/* 4. COST BREAKDOWN */}
         {activeTab === 'cost' && (
           <div className="space-y-3">
+            <p className="text-xs text-[#999999]">Cost basis: {step.cost_basis || 'legacy estimate'}. List-price estimate; actual billing may differ.</p>
             <div className="grid grid-cols-2 gap-3 text-xs mono">
               <div className="p-3 rounded-xl bg-[#0a0a0a] border border-white/10">
                 <span className="text-[#999999] block text-[10px]">Prompt Input:</span>
                 <span className="text-white font-bold text-base">
-                  ${((step.prompt_tokens / 1_000_000) * 3.50).toFixed(6)}
+                  {step.input_cost_usd == null ? 'Unavailable' : `$${step.input_cost_usd.toFixed(9)}`}
                 </span>
                 <span className="text-[#999999] text-[10px] block mt-0.5">
-                  {step.prompt_tokens} tokens @ $3.50/1M
+                  {step.prompt_tokens} input tokens (includes cached input)
                 </span>
               </div>
 
               <div className="p-3 rounded-xl bg-[#0a0a0a] border border-white/10">
                 <span className="text-[#999999] block text-[10px]">Completion Output:</span>
                 <span className="text-white font-bold text-base">
-                  ${((step.completion_tokens / 1_000_000) * 10.50).toFixed(6)}
+                  {step.output_cost_usd == null ? 'Unavailable' : `$${step.output_cost_usd.toFixed(9)}`}
                 </span>
                 <span className="text-[#999999] text-[10px] block mt-0.5">
-                  {step.completion_tokens} tokens @ $10.50/1M
+                  {step.completion_tokens} output tokens (includes thinking)
                 </span>
               </div>
             </div>

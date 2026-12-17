@@ -98,7 +98,7 @@ export const Header: React.FC<HeaderProps> = ({
 
           <div className="v-chip v-chip-pass">
             <span className="v-chip-dot" />
-            <span>COST: <strong className="text-[#62c073]">${totalCost.toFixed(5)}</strong></span>
+            <span>EST. COST: <strong className="text-[#62c073]">${totalCost.toFixed(5)}</strong></span>
           </div>
 
           <div className="v-chip">
@@ -109,7 +109,7 @@ export const Header: React.FC<HeaderProps> = ({
           {tokensSaved > 0 && (
             <div className="v-chip v-chip-pass bg-[#62c073]/10 border-[#62c073]/30">
               <span className="v-chip-dot" />
-              <span className="text-[#62c073]">SAVED: +{tokensSaved.toLocaleString()}</span>
+              <span className="text-[#62c073]">PRUNED: {tokensSaved.toLocaleString()}</span>
             </div>
           )}
         </div>

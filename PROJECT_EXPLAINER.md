@@ -1,5 +1,7 @@
 # GlassBox — What We Built (Comprehensive Explainer & Hackathon Guide)
 
+> Current implementation: see [BENCHMARK.md](BENCHMARK.md), [SESSION_MEMORY.md](SESSION_MEMORY.md), and [TOKEN_ACCOUNTING.md](TOKEN_ACCOUNTING.md). The historical hackathon notes below include simulated benchmark results; those percentages are not live evaluation evidence.
+
 ## 1. The One-Line Answer
 
 **GlassBox is an Observable AI Agent Runtime with a Time-Machine Telemetry Studio.**  

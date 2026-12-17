@@ -56,18 +56,22 @@ export const InteractiveChat: React.FC<InteractiveChatProps> = ({
               </p>
             </div>
 
-            {/* Audited Synthesis Briefing */}
-            {currentTrace.steps.some(s => s.step_type === 'REASONING_SYNTHESIS') && (
-              <div className="p-3.5 rounded-xl bg-black/80 border border-white/10 space-y-2">
+            {/* Legacy traces have responses but no conversation archive. */}
+            {(currentTrace.conversation_turns?.length
+              ? currentTrace.conversation_turns
+              : currentTrace.steps.filter(s => s.step_type === 'REASONING_SYNTHESIS')
+                  .map(s => ({ role: 'assistant', content: s.raw_response || '' }))
+            ).map((message, index) => (
+              <div key={index} className="p-3.5 rounded-xl bg-black/80 border border-white/10 space-y-2">
                 <div className="flex items-center gap-1.5 text-white font-bold text-xs mono">
                   <Sparkles className="w-3.5 h-3.5 text-[#52a8ff]" />
-                  <span>Audited Executive Synthesis:</span>
+                  <span>{message.role === 'user' ? 'You:' : 'GlassBox:'}</span>
                 </div>
                 <div className="text-white/90 whitespace-pre-wrap leading-relaxed text-xs">
-                  {currentTrace.steps.find(s => s.step_type === 'REASONING_SYNTHESIS')?.raw_response}
+                  {message.content}
                 </div>
               </div>
-            )}
+            ))}
           </div>
         ) : (
           <div className="h-full flex flex-col items-center justify-center text-center text-[#999999] py-10">

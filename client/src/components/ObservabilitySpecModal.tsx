@@ -65,10 +65,10 @@ export const ObservabilitySpecModal: React.FC<ObservabilitySpecModalProps> = ({
               <span>1. Step-by-Step Spans & Deterministic Tracing</span>
             </div>
             <p className="text-slate-300 leading-relaxed">
-              <strong>What is tracked:</strong> Every LLM invocation, system prompt, temperature, completion text, tool payload, and latency waterfall.
+              <strong>What is tracked:</strong> Every model invocation, system instruction, response, token usage provenance, tool payload, and latency.
             </p>
             <p className="text-slate-400 leading-relaxed">
-              <strong>Why:</strong> Traditional AI pipelines treat model calls as a black-box function. By logging discrete immutable steps with parent-child span IDs, judges and developers can scrub through historical execution like video footage, pinpointing exactly which step introduced a defect.
+              <strong>Why:</strong> Traditional AI pipelines treat model calls as a black-box function. By logging discrete immutable steps with per-call usage records, judges and developers can scrub through historical execution like video footage, pinpointing exactly which step introduced a defect.
             </p>
           </div>
 
@@ -79,10 +79,10 @@ export const ObservabilitySpecModal: React.FC<ObservabilitySpecModalProps> = ({
               <span>2. Active Context Engineering & Token Budgeting</span>
             </div>
             <p className="text-slate-300 leading-relaxed">
-              <strong>What is tracked:</strong> Context composition breakdown across System Instructions (15%), Living Memory (25%), Ephemeral Tool Buffer (25%), and Recent Dialogue Window (35%), alongside eviction counts.
+              <strong>What is tracked:</strong> Provider-counted input, reserved output, a 32-token safety margin, estimated context sections, and omitted optional items.
             </p>
             <p className="text-slate-400 leading-relaxed">
-              <strong>Why:</strong> In long (15-20+ turn) conversations, unmanaged pipelines explode in token count and cost, eventually causing context truncation crashes. GlassBox actively evicts stale raw tool outputs once synthesized, while progressively compacting historical turns into a structured Living Memory state.
+              <strong>Why:</strong> In long (15-20+ turn) conversations, unmanaged pipelines explode in token count and cost, eventually causing context truncation crashes. GlassBox omits tool buffers, oldest dialogue, and then memory entries from the working prompt until it fits. System instructions and the current request are preserved. The full archive stays on disk.
             </p>
           </div>
 
@@ -107,10 +107,10 @@ export const ObservabilitySpecModal: React.FC<ObservabilitySpecModalProps> = ({
               <span>4. Micro-Cent Unit Economics & Pricing Models</span>
             </div>
             <p className="text-slate-300 leading-relaxed">
-              <strong>What is tracked:</strong> Input token count, output token count, and exact dollar calculation based on provider tariffs (e.g. Gemini 1.5 Pro: $3.50/1M input, $10.50/1M output).
+              <strong>What is tracked:</strong> Provider input, visible output, thinking and cached tokens, plus list-price cost estimates computed by the backend. Missing usage and local fallbacks are explicitly labeled.
             </p>
             <p className="text-slate-400 leading-relaxed">
-              <strong>Why:</strong> Cost transparency is critical for production AI systems. GlassBox displays exact cumulative cost per run and quantifies the dollars saved through context compaction.
+              <strong>Why:</strong> Cost transparency is critical for production AI systems. GlassBox sums each model call once. Estimated pruning savings are counterfactual and do not represent invoice credits.
             </p>
           </div>
 
