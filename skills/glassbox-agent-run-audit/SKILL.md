@@ -1,6 +1,7 @@
 ---
 name: glassbox-agent-run-audit
-description: Audit exported GlassBox session trace JSON for token accounting, recorded costs, repeated tool calls, context budgets, and memory-update overhead.
+description: Audit a local GlassBox session trace JSON with a steps array using Python 3.10+. Get Markdown and JSON reports on tokens, estimated costs, repeated tool requests, context budgets, and memory updates.
+version: "0.1.0"
 ---
 
 # GlassBox Agent Run Audit
