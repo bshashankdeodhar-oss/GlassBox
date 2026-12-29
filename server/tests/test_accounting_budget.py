@@ -61,7 +61,7 @@ def runtime(tmp_path):
     llm.client = SimpleNamespace(models=models)
     tracer = Tracer(str(tmp_path))
     tracer.start_session('meter', 'Meter test', model_name=llm.model)
-    agent = GlassBoxAgent(tracer=tracer, llm=llm)
+    agent = GlassBoxAgent(tracer=tracer, llm=llm, context_policy="managed")
     return agent, tracer, models
 
 

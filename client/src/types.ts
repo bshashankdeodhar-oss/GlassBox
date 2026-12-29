@@ -43,10 +43,12 @@ export interface FailureAutopsy {
 }
 
 export interface StepRecord {
+  memory_update_decision?: {requested: boolean; applied: boolean; reason: string};
   input_cost_usd?: number;
   output_cost_usd?: number;
   cost_basis?: string;
   llm_calls?: {
+    generation_attempts?: number; provider_errors?: string[];
     purpose: string; model: string; raw_prompt: string;
     system_instruction?: string; raw_response: string;
     prompt_tokens: number; completion_tokens: number; thinking_tokens: number;
@@ -108,6 +110,8 @@ export interface BenchmarkTurn {
   outcomes: Record<string, BenchmarkOutcome>;
 }
 export interface BenchmarkPolicySummary {
+  memory_updates: number;
+  provider_retries?: number;
   total_tokens: number; prompt_tokens: number; completion_tokens: number;
   cost_usd: number; latency_ms: number; model_calls: number;
   successful_turns: number; passed_checks: number; total_checks: number;
@@ -115,6 +119,8 @@ export interface BenchmarkPolicySummary {
   answer_accuracy_pct: number; recall_accuracy_pct: number;
 }
 export interface BenchmarkReport {
+  policies?: string[];
+  comparisons?: Record<string, {token_savings_percent: number; cost_savings_usd: number; recall_delta_pp: number; answer_delta_pp: number}>;
   benchmark_id: string; title: string; dataset_version: string; seed: number;
   model: string; budget_limit: number; execution_mode: string; status: string;
   min_call_interval_seconds: number; policy_definitions: Record<string, string>;

@@ -64,3 +64,9 @@ concurrent updates, and independent historical snapshots.
 
 From `client`, run `npx --no-install tsc --noEmit` and `npm run build`.
 The replay component's callback was also corrected so TypeScript checking passes.
+
+
+The default agent now uses selective memory extraction. New evidence and explicit
+user facts/corrections trigger extraction; repeated evidence and recall-only
+turns can skip it. Decision fingerprints persist in `memory_update_state`, separate
+from Living Memory. See BENCHMARK.md for policy comparison and limitations.

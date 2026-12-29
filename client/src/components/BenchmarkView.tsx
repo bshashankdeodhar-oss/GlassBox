@@ -7,10 +7,12 @@ interface BenchmarkViewProps {
   onOpenTrace: (sessionId: string) => void;
   isLoading: boolean;
 }
-const policies = ['recent_history', 'managed'];
-const label = (policy: string) => policy === 'managed' ? 'Managed memory' : 'History baseline';
+const colors = ['#f43f5e', '#52a8ff', '#62c073'];
+const label = (policy: string) => policy === 'selective' ? 'Selective memory' : policy === 'managed' ? 'Always-update memory' : 'History baseline';
 
 export const BenchmarkView: React.FC<BenchmarkViewProps> = ({ report, onRunBenchmark, onOpenTrace, isLoading }) => {
+  const policies = report?.policies || ['recent_history', 'managed', 'selective'];
+  const evaluations = 20 * policies.length;
   const totals = policies.map(policy => {
     let cumulative = 0;
     return (report?.turns || []).map(turn => {
@@ -24,16 +26,16 @@ export const BenchmarkView: React.FC<BenchmarkViewProps> = ({ report, onRunBench
       <div className="liquid-glass rounded-2xl p-6 space-y-3">
         <h2 className="text-2xl font-serif-instrument">20-turn agent evaluation</h2>
         <p className="text-sm text-white/70">
-          Runs both policies through the actual agent with the same model, seeded fictional evidence,
+          Runs the context policies through the actual agent with the same model, seeded fictional evidence,
           and context budget. Measures delayed recall, corrected facts, calculations, and unknown answers.
-          This makes about 140 paid model calls. Default pacing can take 15 minutes or longer.
+          Three-policy runs use up to 220 paid generation calls per seed. Default pacing can take over 20 minutes per seed.
         </p>
         <button disabled={isLoading} onClick={onRunBenchmark} className="btn-square px-4 py-2 text-sm disabled:opacity-40">
           {isLoading ? 'Evaluation running…' : 'Run live benchmark'}
         </button>
         {report && <div className="text-xs mono space-y-2">
-          <p>{report.status.toUpperCase()} · {report.completed_evaluations}/40 evaluations · {report.execution_mode}</p>
-          <progress className="w-full" max={40} value={report.completed_evaluations} />
+          <p>{report.status.toUpperCase()} · {report.completed_evaluations}/{evaluations} evaluations · {report.execution_mode}</p>
+          <progress className="w-full" max={evaluations} value={report.completed_evaluations} />
           <p>{report.model} · budget {report.budget_limit} · dataset {report.dataset_version} · seed {report.seed} · pacing {report.min_call_interval_seconds}s</p>
           {report.error && <p role="alert" className="text-rose-300">{report.error}</p>}
         </div>}
@@ -41,13 +43,13 @@ export const BenchmarkView: React.FC<BenchmarkViewProps> = ({ report, onRunBench
       {report && <>
         <div className="liquid-glass rounded-2xl p-5 text-sm space-y-2">
           {report.comparison_valid ? <>
-            <p>Measured total-token savings: <strong>{report.token_savings_percent}%</strong></p>
+            <p>{report.policies?.includes('selective') ? 'Selective' : 'Managed'} total-token savings vs baseline: <strong>{report.token_savings_percent}%</strong></p>
             <p>List-price cost difference: <strong>${report.cost_savings_usd?.toFixed(6)}</strong></p>
             <p>Quality and recall preserved against baseline: <strong>{report.quality_preserved ? 'Yes' : 'No'}</strong></p>
-          </> : <p className="text-amber-300">Savings comparison unavailable: both policies must complete with provider-measured usage and no fallbacks. Offline tests are not live evidence.</p>}
-          <p className="text-white/60 text-xs">Negative savings mean the managed policy used more. Accuracy scores measure this dataset’s field rubric and JSON schema, not general language quality.</p>
+          </> : <p className="text-amber-300">Savings comparison unavailable: all selected policies must complete with provider-measured usage and no fallbacks. Offline tests are not live evidence.</p>}
+          <p className="text-white/60 text-xs">Negative savings mean the memory policy used more. Accuracy scores measure this dataset’s field rubric and JSON schema, not general language quality.</p>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {policies.map(policy => {
             const s = report.summaries[policy];
             return <div key={policy} className="liquid-glass rounded-2xl p-5 space-y-2 text-sm">
@@ -56,8 +58,9 @@ export const BenchmarkView: React.FC<BenchmarkViewProps> = ({ report, onRunBench
               {s ? <>
                 <p>Answer accuracy: <strong>{s.answer_accuracy_pct}%</strong> ({s.passed_checks}/{s.total_checks} checks)</p>
                 <p>Delayed recall: <strong>{s.recall_accuracy_pct}%</strong> ({s.recall_passed}/{s.recall_checks} facts)</p>
-                <p>Successful turns: {s.successful_turns}/20 · model calls: {s.model_calls}</p>
+                <p>Successful turns: {s.successful_turns}/20 · model calls: {s.model_calls} · memory updates: {s.memory_updates ?? 0}</p>
                 <p>Tokens: {s.total_tokens.toLocaleString()} ({s.prompt_tokens.toLocaleString()} in / {s.completion_tokens.toLocaleString()} out)</p>
+                <p>Provider retries: {s.provider_retries || 0}</p>
                 <p>List-price cost: ${s.cost_usd.toFixed(6)} · elapsed: {(s.latency_ms/1000).toFixed(1)}s</p>
               </> : <p>Waiting for first evaluation…</p>}
             </div>;
@@ -66,10 +69,10 @@ export const BenchmarkView: React.FC<BenchmarkViewProps> = ({ report, onRunBench
         {maximum > 1 && <div className="liquid-glass rounded-2xl p-6">
           <p className="text-xs mono mb-3">Cumulative recorded tokens across all model calls, including memory extraction</p>
           <svg viewBox="0 0 700 180" className="w-full h-48" role="img" aria-label="Cumulative token usage for baseline and managed policies">
-            {totals.map((values, index) => <polyline key={index} fill="none" stroke={index ? '#52a8ff' : '#f43f5e'} strokeWidth="2.5"
+            {totals.map((values, index) => <polyline key={index} fill="none" stroke={colors[index]} strokeWidth="2.5"
               points={values.map((value, i) => `${i/19*700},${180-value/maximum*180}`).join(' ')} />)}
           </svg>
-          <p className="text-xs"><span className="text-rose-400">History baseline</span> · <span className="text-blue-400">Managed memory</span></p>
+          <p className="text-xs">{policies.map((policy, i) => <span key={policy} style={{color: colors[i]}} className="mr-3">{label(policy)}</span>)}</p>
         </div>}
         <div className="liquid-glass rounded-2xl p-5 space-y-3">
           <h3 className="font-bold">Turn evidence and scoring</h3>

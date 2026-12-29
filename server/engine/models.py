@@ -68,6 +68,9 @@ class FailureAutopsy(BaseModel):
 
 
 class LLMCallRecord(BaseModel):
+    provider_errors: List[str] = Field(default_factory=list)
+    generation_attempts: int = 1
+    preflight_retries: int = 0
     purpose: str
     model: str
     raw_prompt: str
@@ -87,6 +90,7 @@ class LLMCallRecord(BaseModel):
 
 
 class StepRecord(BaseModel):
+    memory_update_decision: Optional[Dict[str, Any]] = None
     llm_calls: List[LLMCallRecord] = Field(default_factory=list)
     input_cost_usd: Optional[float] = None
     output_cost_usd: Optional[float] = None
@@ -135,6 +139,7 @@ class SessionTrace(BaseModel):
     living_memory: Dict[str, Any] = Field(default_factory=dict)
     # Full completed exchanges; prompt compaction must not erase this archive.
     conversation_turns: List[ConversationMessage] = Field(default_factory=list)
+    memory_update_state: Dict[str, Any] = Field(default_factory=dict)
 
 
 class BenchmarkCheck(BaseModel):
@@ -146,6 +151,8 @@ class BenchmarkCheck(BaseModel):
 
 
 class BenchmarkOutcome(BaseModel):
+    provider_retries: int = 0
+    memory_updates: int = 0
     policy: str
     session_id: str
     answer: str = ""
@@ -172,6 +179,8 @@ class BenchmarkTurn(BaseModel):
 
 
 class BenchmarkPolicySummary(BaseModel):
+    provider_retries: int = 0
+    memory_updates: int = 0
     total_tokens: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -188,6 +197,8 @@ class BenchmarkPolicySummary(BaseModel):
 
 
 class BenchmarkReport(BaseModel):
+    policies: List[str] = Field(default_factory=lambda: ["recent_history", "managed"])
+    comparisons: Dict[str, Any] = Field(default_factory=dict)
     run_origin: str = "cli"
     min_call_interval_seconds: float = 0
     policy_definitions: Dict[str, str] = Field(default_factory=dict)

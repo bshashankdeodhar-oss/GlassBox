@@ -5,6 +5,7 @@ Generates Failure Autopsies and provides complete deterministic replay traces.
 """
 
 import os
+from .persistence import replace_file
 import json
 import time
 from copy import deepcopy
@@ -25,6 +26,7 @@ from .models import (
 
 # Model pricing table per 1M tokens (USD)
 PRICING_TABLE = {
+    "gemini-3.5-flash-lite": {"input_per_million": 0.30, "output_per_million": 2.50, "cached_per_million": 0.03},
     # Standard paid-tier list rates verified 2026-12-14. Not an invoice;
     # free tiers, promotions, taxes and other provider charges are excluded.
     "gemini-3.6-flash": {"input_per_million": 0.75, "output_per_million": 3.75, "cached_per_million": 0.075},
@@ -274,7 +276,7 @@ class Tracer:
                                              suffix=".tmp", delete=False) as f:
                 temp_path = f.name
                 f.write(session.model_dump_json(indent=2))
-            os.replace(temp_path, file_path)
+            replace_file(temp_path, file_path)
         finally:
             if temp_path and os.path.exists(temp_path):
                 os.remove(temp_path)

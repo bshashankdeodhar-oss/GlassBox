@@ -9,6 +9,7 @@ import re
 import secrets
 import tempfile
 import os
+from .persistence import replace_file
 from threading import Lock
 import time
 import uuid
@@ -22,6 +23,7 @@ from .tools import ToolRegistry
 from .tracer import Tracer
 
 POLICIES = ('recent_history', 'managed')
+ALL_POLICIES = ('recent_history', 'managed', 'selective')
 BENCHMARK_SYSTEM = SYSTEM_PROMPT + (
     ' This is a fictional evidence-grounded evaluation. In the final synthesis, '
     'return ONLY the JSON object requested by the current user. Use null for '
@@ -39,16 +41,47 @@ class PacedLLM:
     def __init__(self, llm, interval):
         self.llm, self.interval = llm, interval
         self.last_call = 0
+        self.count_errors = []
 
     def count_input_tokens(self, *args, **kwargs):
-        return self.llm.count_input_tokens(*args, **kwargs)
+        for attempt in range(3):
+            try:
+                return self.llm.count_input_tokens(*args, **kwargs)
+            except TokenCountUnavailable as exc:
+                cause = exc.__cause__
+                temporary = type(cause).__name__ in {'ConnectError', 'ReadError', 'ReadTimeout', 'ConnectTimeout', 'RemoteProtocolError'} or getattr(cause, 'code', 0) in {502,503,504}
+                if not temporary or attempt == 2:
+                    raise
+                self.count_errors.append(f'Token preflight retry: {type(cause).__name__}')
+                time.sleep(5 * 2**attempt)
 
     def generate(self, **kwargs):
-        delay = self.interval - (time.monotonic()-self.last_call)
-        if delay > 0:
-            time.sleep(delay)
-        self.last_call = time.monotonic()
-        return self.llm.generate(**kwargs)
+        errors = []
+        for attempt in range(3):
+            delay = self.interval - (time.monotonic()-self.last_call)
+            if delay > 0:
+                time.sleep(delay)
+            self.last_call = time.monotonic()
+            try:
+                result = self.llm.generate(**kwargs)
+            except TokenCountUnavailable as exc:
+                cause = exc.__cause__
+                temporary = type(cause).__name__ in {'ConnectError', 'ReadError', 'ReadTimeout', 'ConnectTimeout', 'RemoteProtocolError'} or getattr(cause, 'code', 0) in {502,503,504}
+                if not temporary or attempt == 2:
+                    raise
+                self.count_errors.append(f'Token preflight retry: {type(cause).__name__}')
+                time.sleep(5 * 2**attempt)
+                continue
+            reason = result.get('fallback_reason', '')
+            transient = result.get('is_fallback') and any(code in reason.lower() for code in ('503', '502', '504', 'winerror 10054', 'connection reset', 'forcibly closed', 'timed out', 'connection was closed'))
+            if not transient or attempt == 2:
+                result['provider_errors'] = self.count_errors + errors
+                result['preflight_retries'] = len(self.count_errors)
+                self.count_errors = []
+                result['generation_attempts'] = attempt + 1
+                return result
+            errors.append(reason)
+            time.sleep(5 * 2**attempt)
 
 
 def score_answer(answer, expected):
@@ -100,7 +133,7 @@ class BenchmarkStore:
                                              suffix='.tmp', delete=False) as f:
                 temp_path = f.name
                 f.write(report.model_dump_json(indent=2))
-            os.replace(temp_path, path)
+            replace_file(temp_path, path)
         finally:
             if temp_path and os.path.exists(temp_path):
                 os.remove(temp_path)
@@ -141,15 +174,18 @@ class BenchmarkRunner:
         if not 0 <= self.interval <= 60:
             raise ValueError('Benchmark generation interval must be between 0 and 60 seconds')
 
-    def create(self, benchmark_id=None, seed=None, model='gemini-3.6-flash', budget_limit=4000):
+    def create(self, benchmark_id=None, seed=None, model='gemini-3.6-flash', budget_limit=4000, policies=POLICIES):
+        if len(set(policies)) != len(policies) or not set(policies).issubset(ALL_POLICIES) or 'recent_history' not in policies or len(policies) < 2:
+            raise ValueError('Select baseline and at least one distinct supported memory policy')
         seed = secrets.randbelow(2**31) if seed is None else seed
         cases = build_dataset(seed)
         report = BenchmarkReport(benchmark_id=benchmark_id or f'benchmark_{uuid.uuid4().hex[:12]}',
-            seed=seed, model=model, budget_limit=budget_limit, execution_mode=self.execution_mode,
+            seed=seed, model=model, budget_limit=budget_limit, execution_mode=self.execution_mode, policies=list(policies),
             min_call_interval_seconds=self.interval,
             policy_definitions={
                 'recent_history': 'All available dialogue, no learned memory; budget drops oldest messages. Shared tool distillation.',
-                'managed': 'Six previous messages plus learned memory; shared tool distillation. Memory extraction is metered.',
+                'managed': 'Six previous messages; always extract memory every turn.',
+                'selective': 'Six previous messages; extract memory only for new evidence or explicit user facts/corrections.',
             },
             turns=[BenchmarkTurn(turn_number=c.turn, user_query=c.question, topic=c.topic, recall=c.recall) for c in cases])
         if self.store.path(report.benchmark_id).exists():
@@ -158,11 +194,11 @@ class BenchmarkRunner:
         return report
 
     def refresh_summaries(self, report):
-        for policy in POLICIES:
+        for policy in report.policies:
             outcomes = [(t, t.outcomes[policy]) for t in report.turns if policy in t.outcomes]
             summary = BenchmarkPolicySummary()
             for turn, outcome in outcomes:
-                for field in ('total_tokens', 'prompt_tokens', 'completion_tokens', 'cost_usd', 'latency_ms', 'model_calls'):
+                for field in ('total_tokens', 'prompt_tokens', 'completion_tokens', 'cost_usd', 'latency_ms', 'model_calls', 'memory_updates', 'provider_retries'):
                     setattr(summary, field, getattr(summary, field) + getattr(outcome, field))
                 summary.successful_turns += outcome.status == 'ok'
                 summary.passed_checks += sum(c.passed for c in outcome.checks)
@@ -176,11 +212,23 @@ class BenchmarkRunner:
             report.summaries[policy] = summary
         all_outcomes = [o for t in report.turns for o in t.outcomes.values()]
         report.completed_evaluations = len(all_outcomes)
+        report.comparisons = {}
         report.token_savings_percent = report.cost_savings_usd = report.quality_preserved = None
-        report.comparison_valid = (report.status == 'completed' and self.execution_mode == 'live' and len(all_outcomes) == 40
+        report.comparison_valid = (report.status == 'completed' and self.execution_mode == 'live' and len(all_outcomes) == report.total_turns * len(report.policies)
             and all(o.status == 'ok' and o.usage_valid for o in all_outcomes))
         if report.comparison_valid:
-            baseline, managed = [report.summaries[p] for p in POLICIES]
+            baseline = report.summaries['recent_history']
+            target = 'selective' if 'selective' in report.policies else 'managed'
+            managed = report.summaries[target]
+            report.comparisons = {}
+            for name in report.policies:
+                if name == 'recent_history': continue
+                candidate = report.summaries[name]
+                report.comparisons[name] = {
+                    'token_savings_percent': 100*(baseline.total_tokens-candidate.total_tokens)/baseline.total_tokens if baseline.total_tokens else None,
+                    'cost_savings_usd': baseline.cost_usd-candidate.cost_usd,
+                    'recall_delta_pp': candidate.recall_accuracy_pct-baseline.recall_accuracy_pct,
+                    'answer_delta_pp': candidate.answer_accuracy_pct-baseline.answer_accuracy_pct}
             report.token_savings_percent = round(100*(baseline.total_tokens-managed.total_tokens)/baseline.total_tokens, 2) if baseline.total_tokens else None
             report.cost_savings_usd = round(baseline.cost_usd-managed.cost_usd, 12)
             report.quality_preserved = (managed.answer_accuracy_pct >= baseline.answer_accuracy_pct
@@ -195,7 +243,7 @@ class BenchmarkRunner:
                           lambda args: evidence_payload(cases[args['turn']-1]))
         agents = {}
         paced_llm = PacedLLM(self.llm, self.interval)
-        for policy in POLICIES:
+        for policy in report.policies:
             session_id = f'{report.benchmark_id}_{policy}'
             self.tracer.start_session(session_id, f'Benchmark {policy}', 'benchmark', report.model)
             agents[policy] = BenchmarkAgent(cases, tracer=self.tracer, llm=paced_llm,
@@ -204,7 +252,8 @@ class BenchmarkRunner:
         try:
             # Alternate first policy each turn to reduce ordering/rate-limit bias.
             for case, turn in zip(cases, report.turns):
-                for policy in (POLICIES if case.turn % 2 else POLICIES[::-1]):
+                offset = (case.turn-1) % len(report.policies)
+                for policy in report.policies[offset:] + report.policies[:offset]:
                     session_id = f'{report.benchmark_id}_{policy}'
                     trace = self.tracer.get_trace(session_id)
                     step_start = len(trace.steps)
@@ -231,6 +280,8 @@ class BenchmarkRunner:
                     calls = [c for s in trace.steps[step_start:] for c in s.llm_calls]
                     outcome.latency_ms = round((time.perf_counter()-started)*1000, 2)
                     outcome.model_calls = len(calls)
+                    outcome.provider_retries = sum(c.generation_attempts-1+c.preflight_retries for c in calls)
+                    outcome.memory_updates = sum(c.purpose == "memory_extraction" for c in calls)
                     outcome.prompt_tokens = sum(c.prompt_tokens for c in calls)
                     outcome.completion_tokens = sum(c.completion_tokens for c in calls)
                     outcome.total_tokens = outcome.prompt_tokens + outcome.completion_tokens
@@ -272,7 +323,7 @@ class BenchmarkJobs:
         with self._lock:
             if self._future is not None and not self._future.done():
                 raise RuntimeError(f'Benchmark {self._active_id} is already running')
-            report = self.runner.create()
+            report = self.runner.create(policies=ALL_POLICIES)
             report.run_origin = 'api'
             self.runner.store.save(report)
             self._active_id = report.benchmark_id

@@ -15,6 +15,7 @@ from .tracer import Tracer, global_tracer, estimate_tokens, PRICING_TABLE
 from .context_engine import ContextEngine, global_context_engine, ContextBudgetError, TokenCountUnavailable
 from .tools import ToolRegistry, global_tools
 from .llm import LLMClient, global_llm
+from .memory_policy import memory_update_decision, commit_update
 
 
 def extract_and_sanitize_payload(raw_payload_text: str) -> Dict[str, Any]:
@@ -76,13 +77,13 @@ class GlassBoxAgent:
         context_engine: Optional[ContextEngine] = None,
         tool_registry: Optional[ToolRegistry] = None,
         llm: Optional[LLMClient] = None,
-        context_policy: str = "managed",
+        context_policy: str = "selective",
     ):
         self.tracer = tracer or global_tracer
         self.context_engine = context_engine or global_context_engine
         self.tools = tool_registry or global_tools
         self.llm = llm or global_llm
-        if context_policy not in {"managed", "recent_history"}:
+        if context_policy not in {"managed", "recent_history", "selective"}:
             raise ValueError("Unknown context policy")
         self.context_policy = context_policy
 
@@ -114,6 +115,8 @@ class GlassBoxAgent:
         fallback = result.get("is_fallback", False)
         result["_call"] = LLMCallRecord(
             purpose=purpose, model=result.get("model", model), raw_prompt=prepared,
+            provider_errors=result.get("provider_errors", []), generation_attempts=result.get("generation_attempts", 1),
+            preflight_retries=result.get("preflight_retries", 0),
             system_instruction=system_instruction, raw_response=result["text"],
             prompt_tokens=0 if fallback else result.get("prompt_tokens", budget.total_tokens),
             completion_tokens=0 if fallback else result.get("completion_tokens", estimate_tokens(result["text"])),
@@ -256,8 +259,11 @@ class GlassBoxAgent:
             tool_outputs.append({"tool_name": tool_name, "output": tool_res})
 
         memory_fallback = False
-        # Use Gemini to extract key facts into living memory
-        if self.context_policy == "managed":
+        decision = memory_update_decision(user_objective, tool_records, session.memory_update_state)
+        should_update = self.context_policy == "managed" or (self.context_policy == "selective" and decision['update'])
+        memory_applied = False
+        # Both memory policies use identical extraction prompts and budgets.
+        if should_update:
             memory_prompt = (
                 f"From these tool results, extract 3-5 key factual data points as key:value pairs.\n"
                 f"Also retain explicit user-provided facts and preferences from the conversation. "
@@ -278,9 +284,19 @@ class GlassBoxAgent:
                 extracted_facts = json.loads(extracted_text)
                 if isinstance(extracted_facts, dict):
                     memory.update(extracted_facts)
+                    memory_applied = not memory_fallback
             except (json.JSONDecodeError, ValueError):
                 # Fallback: manual extraction
                 memory["last_query"] = user_objective[:80]
+
+        if self.context_policy == "selective":
+            if memory_applied:
+                session.memory_update_state = commit_update(session.memory_update_state, decision)
+            step = self.tracer.record_step(session_id, "STATE_UPDATE", "Selective memory decision",
+                decision['reason'], living_memory=memory, llm_calls=[])
+            step.memory_update_decision = {"requested": decision['update'], "applied": memory_applied,
+                                           "reason": decision['reason']}
+            self.tracer.save_trace(session)
 
         breakdown_2 = self.context_engine.analyze_context(
             system_prompt=sys_prompt,

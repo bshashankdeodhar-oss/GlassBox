@@ -176,9 +176,13 @@ export const DeepInspector: React.FC<DeepInspectorProps> = ({
         {/* 2. RAW PROMPT */}
         {activeTab === 'prompt' && (
           <div className="space-y-3">
+            {step.memory_update_decision && <p className="text-xs text-white/80">
+              Memory {step.memory_update_decision.applied ? 'updated' : 'reused'}: {step.memory_update_decision.reason}
+            </p>}
             {step.llm_calls?.map((call, index) => (
               <div key={index} className="text-xs mono text-white/80 space-y-1">
-                <p>{call.model} · {call.usage_source} usage · {call.thinking_tokens} thinking tokens</p>
+                <p>{call.model} · {call.usage_source} usage · {call.thinking_tokens} thinking tokens · {call.generation_attempts || 1} attempt(s)</p>
+                {call.provider_errors?.map((error, n) => <p key={n} className="text-amber-300">Earlier provider error: {error}</p>)}
                 {call.is_fallback && <p className="text-amber-400">Fallback: {call.fallback_reason}</p>}
                 {call.system_instruction && <pre className="whitespace-pre-wrap">System instructions: {call.system_instruction}</pre>}
               </div>

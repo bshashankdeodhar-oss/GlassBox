@@ -30,3 +30,5 @@ server/benchmarks/*.json
 
 # Logs
 *.log
+
+server/benchmark_suites/

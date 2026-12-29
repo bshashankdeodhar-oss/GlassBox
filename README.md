@@ -8,6 +8,29 @@ context-budget decisions, and failure recovery attempts. Its studio lets you
 inspect a run step by step and compare context policies using a real 20-turn
 agent evaluation.
 
+## Pilot GlassBox with one workflow
+
+Start with a question your team already spends time answering, such as
+“Which calls consumed the most tokens on this support conversation?”
+For an existing GlassBox session trace, run the offline audit with Python 3.10+
+from the repository root. Supply a session JSON containing a `steps` array
+and a fresh output prefix.
+
+```powershell
+python skills/glassbox-agent-run-audit/scripts/audit_trace.py path/to/session.json --output first-review
+```
+
+Open `first-review.md` for findings and `first-review.json` for accounting
+details. See the [sample audit](releases/sample-audit.md). This path requires
+no API key. For a workflow that does not yet produce GlassBox traces, use the
+runtime setup below and connect one representative tool through the
+[tool registry](server/engine/tools.py).
+
+Record how long diagnosis takes using your existing logs and using GlassBox.
+Have an engineer verify the finding against the original run. If it motivates
+a change, compare task correctness, latency, and estimated cost on the same
+inputs before and after. Use those results to decide whether to expand the pilot.
+
 ## What works today
 
 - **Persistent conversations:** messages and Living Memory are restored between
@@ -100,7 +123,7 @@ agent tool interface.
 
 ### Context and usage
 
-The default managed policy supplies six previous messages plus Living Memory.
+The default selective policy supplies six previous messages plus Living Memory. Extraction is skipped when the local novelty gate finds no new evidence or explicit user fact.
 The saved conversation archive remains complete when working context is omitted.
 Every production generation must satisfy:
 
@@ -125,16 +148,17 @@ Select **20-Turn Benchmark → Run live benchmark** in Studio, or run this from
 `server` with the Python environment activated:
 
 ```powershell
-python run_benchmark.py --seed 42
+python run_benchmark.py --seeds 42 43 44 --model gemini-3.5-flash-lite
 ```
 
 | Policy | Context | Generation calls per turn |
 | --- | --- | --- |
 | History baseline | Available history, current distilled evidence, no learned memory | 3 |
-| Managed memory | Six previous messages, current distilled evidence, Living Memory | 4 |
+| Always-update memory | Six previous messages, current evidence, Living Memory | 4 |
+| Selective memory | Same window and memory, with extraction only for detected new facts | 3 or 4 |
 
 Both policies use the same model, questions, evidence, and 4,000-token limit.
-A complete run normally makes **140 generation calls**, plus token-count
+An original two-policy run makes **140 generation calls**; three policies add up to 80 selective calls per seed, plus token-count
 preflights. These consume API quota and may incur charges. Default pacing can
 make a run take **15 minutes or longer**. Adjust
 `BENCHMARK_MIN_CALL_INTERVAL_SECONDS` between 0 and 60 to match available quota.
@@ -174,7 +198,7 @@ npm run build
 The suite covers persistence across runtime restarts, session isolation, complete
 usage accounting, context-budget boundaries, recall scoring, invalid comparisons,
 background benchmark jobs, and read-only benchmark traces. The last verified
-backend run passed **48 tests**; TypeScript checking and the frontend build passed.
+backend run passed **57 tests**; TypeScript checking and the frontend build passed.
 
 ## Storage and API
 
