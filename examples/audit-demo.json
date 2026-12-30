@@ -1,0 +1,27 @@
+{
+  "session_id": "synthetic-demo",
+  "total_tokens": 120,
+  "total_cost_usd": 8e-05,
+  "steps": [
+    {
+      "llm_calls": [
+        {
+          "purpose": "synthesis",
+          "model": "example-model",
+          "usage_source": "provider",
+          "prompt_tokens": 100,
+          "completion_tokens": 20,
+          "input_cost_usd": 3e-05,
+          "output_cost_usd": 5e-05,
+          "context_breakdown": {
+            "total_tokens": 100,
+            "reserved_output_tokens": 128,
+            "safety_margin_tokens": 32,
+            "budget_limit": 4000,
+            "count_source": "provider"
+          }
+        }
+      ]
+    }
+  ]
+}

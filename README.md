@@ -1,5 +1,16 @@
 # GlassBox
 
+## Try the audit skill without an API key
+
+From the repository root, run this with Python 3.10 or later:
+
+```sh
+python skills/glassbox-agent-run-audit/scripts/audit_trace.py examples/audit-demo.json --output demo-audit
+```
+
+The synthetic example produces `demo-audit.md` and `demo-audit.json` with 120 tokens and an estimated cost of $0.00008. Use a fresh output prefix on subsequent runs. You can substitute your own exported GlassBox session trace. This command runs locally without a model or server. The full Studio backend currently uses Gemini to generate new runs.
+
+
 An observable AI agent runtime and context debugging studio built with FastAPI,
 React, TypeScript, and Gemini.
 
