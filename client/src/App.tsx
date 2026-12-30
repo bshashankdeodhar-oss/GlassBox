@@ -7,7 +7,9 @@ import { TimeMachineScrubber } from './components/TimeMachineScrubber';
 import { BenchmarkView } from './components/BenchmarkView';
 import { InteractiveChat } from './components/InteractiveChat';
 import { ObservabilitySpecModal } from './components/ObservabilitySpecModal';
-import { SessionTrace, BenchmarkReport } from './types';
+import { SessionTrace, BenchmarkReport, LocalAudit } from './types';
+import { loadStudioData, SavedTraceSummary } from './lib/studioData';
+import { LocalReportView } from './components/LocalReportView';
 
 export const App: React.FC = () => {
   const [activeView, setActiveView] = useState<'trace' | 'benchmark'>('trace');
@@ -17,6 +19,13 @@ export const App: React.FC = () => {
   const [isSpecModalOpen, setIsSpecModalOpen] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [generationAvailable, setGenerationAvailable] = useState(false);
+  const [savedTraces, setSavedTraces] = useState<SavedTraceSummary[]>([]);
+  const [importedTrace, setImportedTrace] = useState(false);
+  const [localAudit, setLocalAudit] = useState<LocalAudit | null>(null);
+  const [isReporting, setIsReporting] = useState(false);
+  const [viewerNote, setViewerNote] = useState<string | null>(null);
 
   // Background Video Ref for 0.5x calm playback rate (Observe spec)
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -33,32 +42,75 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (currentTrace) localStorage.setItem('glassbox.sessionId', currentTrace.session_id);
-  }, [currentTrace?.session_id]);
+    if (currentTrace && !importedTrace) localStorage.setItem('glassbox.sessionId', currentTrace.session_id);
+    if (currentTrace && !importedTrace) setSavedTraces(previous => previous.some(t => t.session_id === currentTrace.session_id)
+      ? previous : [{ session_id: currentTrace.session_id, title: currentTrace.title }, ...previous]);
+  }, [currentTrace?.session_id, importedTrace]);
 
   const fetchInitialData = async () => {
     try {
-      const savedSession = localStorage.getItem('glassbox.sessionId') || 'demo_clean_run';
-      const res = await fetch(`/api/traces/${encodeURIComponent(savedSession)}`);
-      if (res.ok) {
-        const trace = await res.json();
-        setCurrentTrace(trace);
-        setActiveStepIndex(trace.steps.length - 1);
-      } else {
-        handleRunClean();
-      }
-
-      const benchRes = await fetch('/api/benchmarks/latest');
-      if (benchRes.ok) {
-        const bench = await benchRes.json();
-        setBenchmarkReport(bench);
-      }
+      const data = await loadStudioData(localStorage.getItem('glassbox.sessionId'));
+      setGenerationAvailable(data.generationAvailable);
+      setSavedTraces(data.traces);
+      setCurrentTrace(data.trace);
+      setActiveStepIndex(Math.max(0, (data.trace?.steps.length || 0) - 1));
+      setBenchmarkReport(data.benchmark);
     } catch (e) {
-      console.error('Error loading initial data:', e);
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const clearLocalReport = () => {
+    setImportedTrace(false);
+    setLocalAudit(null);
+    setViewerNote(null);
+  };
+
+  const calculateLocalReport = async () => {
+    if (!currentTrace || importedTrace) return;
+    setIsReporting(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/traces/${encodeURIComponent(currentTrace.session_id)}/report`);
+      if (!res.ok) throw new Error((await res.json()).detail || 'Could not calculate the local report');
+      setLocalAudit(await res.json());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setIsReporting(false);
+    }
+  };
+
+  const openTraceFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setIsReporting(true);
+    setError(null);
+    try {
+      const raw = JSON.parse(await file.text());
+      const res = await fetch('/api/reports/trace', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(raw),
+      });
+      if (!res.ok) throw new Error((await res.json()).detail || 'Could not inspect the trace file');
+      const result = await res.json();
+      setImportedTrace(true);
+      setCurrentTrace(result.trace);
+      setActiveStepIndex(Math.max(0, (result.trace?.steps.length || 0) - 1));
+      setLocalAudit(result);
+      setViewerNote(result.trace
+        ? `Opened ${file.name} for read-only inspection. The file has not been saved to the server.`
+        : `Opened ${file.name}. Its local audit is available, but it does not contain the full Studio trace format.`);
+      setActiveView('trace');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setIsReporting(false);
+      event.target.value = '';
     }
   };
 
   const handleRunClean = async () => {
+    if (!generationAvailable) return;
     setIsLoading(true);
     setError(null);
     setActiveView('trace');
@@ -67,6 +119,7 @@ export const App: React.FC = () => {
       if (!res.ok) throw new Error((await res.json()).detail || `Request failed (${res.status})`);
       if (res.ok) {
         const data = await res.json();
+        clearLocalReport();
         setCurrentTrace(data.trace);
         setActiveStepIndex(data.trace.steps.length - 1);
       }
@@ -79,6 +132,7 @@ export const App: React.FC = () => {
   };
 
   const handleRunFailure = async () => {
+    if (!generationAvailable) return;
     setIsLoading(true);
     setError(null);
     setActiveView('trace');
@@ -87,6 +141,7 @@ export const App: React.FC = () => {
       if (!res.ok) throw new Error((await res.json()).detail || `Request failed (${res.status})`);
       if (res.ok) {
         const data = await res.json();
+        clearLocalReport();
         setCurrentTrace(data.trace);
         const failureStepIdx = data.trace.steps.findIndex((s: any) => s.autopsy != null);
         setActiveStepIndex(failureStepIdx !== -1 ? failureStepIdx : data.trace.steps.length - 1);
@@ -100,6 +155,7 @@ export const App: React.FC = () => {
   };
 
   const handleRunBenchmark = async () => {
+    if (!generationAvailable) return;
     setIsLoading(true);
     setError(null);
     setActiveView('benchmark');
@@ -136,6 +192,7 @@ export const App: React.FC = () => {
       const res = await fetch(`/api/traces/${encodeURIComponent(sessionId)}`);
       if (!res.ok) throw new Error('Trace could not be loaded');
       const trace = await res.json();
+      clearLocalReport();
       setCurrentTrace(trace);
       setActiveStepIndex(Math.max(0, trace.steps.length - 1));
       setActiveView('trace');
@@ -145,6 +202,7 @@ export const App: React.FC = () => {
   };
 
   const handleSendMessage = async (message: string, failureMode?: string) => {
+    if (!generationAvailable || importedTrace) return;
     setIsLoading(true);
     setError(null);
     try {
@@ -160,6 +218,7 @@ export const App: React.FC = () => {
       if (!res.ok) throw new Error((await res.json()).detail || `Request failed (${res.status})`);
       if (res.ok) {
         const data = await res.json();
+        clearLocalReport();
         setCurrentTrace(data.trace);
         setActiveStepIndex(data.trace.steps.length - 1);
       }
@@ -203,6 +262,7 @@ export const App: React.FC = () => {
           onRunFailure={handleRunFailure}
           onRunBenchmark={handleRunBenchmark}
           onOpenSpec={() => setIsSpecModalOpen(true)}
+          generationAvailable={generationAvailable}
           isLoading={isLoading}
         />
 
@@ -218,12 +278,39 @@ export const App: React.FC = () => {
 
         {/* Main Workspace Layout */}
         <main className="flex-1 max-w-[1700px] w-full mx-auto p-4 flex flex-col">
+          {!generationAvailable && <p role="status" className="mb-3 text-sm text-blue-200">
+            Saved-trace mode: browse traces and calculate reports without a Gemini key.
+            Configure GEMINI_API_KEY and restart the backend to enable new runs.
+          </p>}
+          <div className="liquid-glass rounded-xl p-3 mb-4 flex flex-wrap items-center gap-3 text-xs">
+            <label>Saved trace{' '}
+              <select aria-label="Saved trace" className="bg-black text-white p-2 rounded border border-white/20"
+                value={!importedTrace ? currentTrace?.session_id || '' : ''}
+                disabled={isLoading || isReporting}
+                onChange={e => { if (e.target.value) inspectBenchmarkTrace(e.target.value); }}>
+                <option value="">{importedTrace ? 'Imported file' : 'Choose a trace'}</option>
+                {savedTraces.map(t => <option key={t.session_id} value={t.session_id}>{t.title}</option>)}
+              </select>
+            </label>
+            <label className="btn-square-outline px-3 py-2 cursor-pointer">Open trace JSON
+              <input aria-label="Open trace JSON" className="sr-only" type="file" accept=".json,application/json"
+                disabled={isReporting || isLoading} onChange={openTraceFile} />
+            </label>
+            <button className="btn-square-outline px-3 py-2 disabled:opacity-40"
+              disabled={!currentTrace || importedTrace || isReporting} onClick={calculateLocalReport}>
+              {isReporting ? 'Calculating…' : 'Calculate local report'}
+            </button>
+          </div>
+          {!currentTrace && !localAudit && <p className="mb-4 text-sm text-white/60">Choose a saved trace or open a JSON file to inspect it. Opening Studio never starts a model run.</p>}
+          {viewerNote && <p className="mb-3 text-xs text-white/60">{viewerNote}</p>}
+          {localAudit && <LocalReportView audit={localAudit} />}
           {error && <div role="alert" className="mb-3 p-3 rounded-xl border border-red-500/40 bg-black/80 text-red-300 text-sm">{error}</div>}
           {activeView === 'benchmark' ? (
             <BenchmarkView
               report={benchmarkReport}
               onRunBenchmark={handleRunBenchmark}
               onOpenTrace={inspectBenchmarkTrace}
+              generationAvailable={generationAvailable}
               isLoading={isLoading || benchmarkReport?.status === 'running'}
             />
           ) : (
@@ -234,6 +321,7 @@ export const App: React.FC = () => {
                 <InteractiveChat
                   currentTrace={currentTrace}
                   onSendMessage={handleSendMessage}
+                  generationAvailable={generationAvailable && !importedTrace}
                   isLoading={isLoading}
                 />
               </div>
@@ -254,15 +342,15 @@ export const App: React.FC = () => {
                   <ContextFlamegraph
                     breakdown={
                       activeStep?.context_breakdown || {
-                        system_tokens: 420,
-                        memory_tokens: 380,
-                        tool_buffer_tokens: 540,
-                        active_window_tokens: 400,
-                        total_tokens: 1740,
+                        system_tokens: 0,
+                        memory_tokens: 0,
+                        tool_buffer_tokens: 0,
+                        active_window_tokens: 0,
+                        total_tokens: 0,
                         budget_limit: 4000,
                         pruned_tokens: 0,
                         evicted_tool_payload_tokens: 0,
-                        utilization_pct: 43.5,
+                        utilization_pct: 0,
                       }
                     }
                     livingMemory={activeStep?.living_memory_snapshot || currentTrace?.living_memory || {}}

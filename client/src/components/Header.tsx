@@ -20,6 +20,7 @@ interface HeaderProps {
   onRunBenchmark: () => void;
   onOpenSpec: () => void;
   isLoading: boolean;
+  generationAvailable?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -31,6 +32,7 @@ export const Header: React.FC<HeaderProps> = ({
   onRunBenchmark,
   onOpenSpec,
   isLoading,
+  generationAvailable = true,
 }) => {
   const totalTokens = currentTrace?.total_tokens ?? 0;
   const totalCost = currentTrace?.total_cost_usd ?? 0;
@@ -118,7 +120,7 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex items-center gap-2">
           <button
             onClick={onRunClean}
-            disabled={isLoading}
+            disabled={isLoading || !generationAvailable}
             className="btn-square px-3 py-1.5 text-xs text-[#121212] font-semibold gap-1 tracking-tight"
             title="Run standard clean research agent with full trace"
           >
@@ -128,7 +130,7 @@ export const Header: React.FC<HeaderProps> = ({
 
           <button
             onClick={onRunFailure}
-            disabled={isLoading}
+            disabled={isLoading || !generationAvailable}
             className="btn-square-outline px-3 py-1.5 text-xs text-rose-300 border-rose-500/40 hover:bg-rose-500/10 gap-1 tracking-tight"
             title="Demonstrate payload overflow and hallucinated param caught & self-healed"
           >

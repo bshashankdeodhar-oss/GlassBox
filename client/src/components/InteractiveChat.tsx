@@ -11,19 +11,21 @@ interface InteractiveChatProps {
   currentTrace: SessionTrace | null;
   onSendMessage: (message: string, failureMode?: string) => void;
   isLoading: boolean;
+  generationAvailable?: boolean;
 }
 
 export const InteractiveChat: React.FC<InteractiveChatProps> = ({
   currentTrace,
   onSendMessage,
   isLoading,
+  generationAvailable = true,
 }) => {
   const [input, setInput] = useState('');
   const [failureMode, setFailureMode] = useState<string>('none');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!input.trim() || isLoading) return;
+    if (!input.trim() || isLoading || !generationAvailable) return;
     onSendMessage(input, failureMode === 'none' ? undefined : failureMode);
     setInput('');
   };
@@ -130,13 +132,13 @@ export const InteractiveChat: React.FC<InteractiveChatProps> = ({
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Prompt agent (e.g. 'Investigate TechNova FY2024 revenue & CloudScale M&A')..."
-            disabled={isLoading}
+            placeholder={generationAvailable ? "Prompt agent (e.g. 'Investigate TechNova FY2024 revenue & CloudScale M&A')..." : 'Saved-trace viewing: live chat is unavailable'}
+            disabled={isLoading || !generationAvailable}
             className="w-full bg-black/90 border border-white/15 rounded-xl px-3.5 py-2.5 pr-10 text-xs text-white placeholder-[#777777] focus:outline-none focus:border-white transition-all disabled:opacity-50 mono"
           />
           <button
             type="submit"
-            disabled={isLoading || !input.trim()}
+            disabled={isLoading || !generationAvailable || !input.trim()}
             className="btn-square absolute right-1.5 p-1.5 text-black disabled:opacity-30"
           >
             <Send className="w-3.5 h-3.5" />

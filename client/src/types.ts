@@ -1,5 +1,18 @@
 export type StepStatus = 'SUCCESS' | 'WARNING' | 'FAILED' | 'HEALED';
 
+export interface LocalAudit {
+  report: {
+    summary: {
+      model_calls: number; token_subtotal: number; token_records_complete: boolean;
+      recorded_cost_subtotal_usd: number; cost_records_complete: boolean;
+      memory_extraction_calls: number;
+    };
+    findings: { code: string; reference: string; detail: string }[];
+    limitations: string[];
+  };
+  markdown: string;
+}
+
 export interface ContextBreakdown {
   reserved_output_tokens?: number;
   safety_margin_tokens?: number;

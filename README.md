@@ -64,9 +64,10 @@ inputs before and after. Use those results to decide whether to expand the pilot
 
 ## Quick start
 
-You need Python, Node.js/npm, and a Gemini API key with access to the configured
-model and sufficient quota. Run commands from the repository root unless a
-working directory is shown.
+You need Python and Node.js/npm. **Viewing saved traces and calculating local
+reports requires no Gemini API key and no Ollama installation.** Generating new
+runs requires a Gemini key with model access and sufficient quota. Run commands
+from the repository root unless a working directory is shown.
 
 ### 1. Install dependencies
 
@@ -77,7 +78,11 @@ python -m pip install -r server/requirements.txt pytest
 npm --prefix client ci
 ```
 
-Create `server/.env` using [server/.env.example](server/.env.example) as a guide:
+For saved-trace viewing, skip the key setup: `server/.env` is optional. Leave
+`GEMINI_API_KEY` unset or blank to use saved-trace mode.
+
+For live generation, create `server/.env` using
+[server/.env.example](server/.env.example) as a guide:
 
 ```dotenv
 GEMINI_API_KEY=your_api_key_here
@@ -110,6 +115,32 @@ it is running. Vite proxies `/api` requests to port 8000.
 
 On Windows, `run.bat` can launch both processes after setup when the required
 Python environment and npm are available in the launching terminal.
+
+## View saved traces without a key
+
+Start the backend and frontend with the commands above. Studio opens using only
+read requests; it never automatically generates a demo when no trace exists.
+
+- Choose an existing run from **Saved trace**. Server traces live in
+  `server/traces/` and can be inspected without contacting Gemini.
+- Use **Calculate local report** to recompute an audit from recorded usage,
+  costs, budget evidence, and tool records. The original trace is not changed.
+- Use **Open trace JSON** to inspect a file and calculate its audit in memory.
+  Imported files are read-only and are not saved to the backend. Minimal audit
+  traces can produce a report even when they lack the full Studio display schema.
+- Use **Download report (.md)** to export the calculated report.
+- Existing benchmark results remain available in the benchmark view.
+
+For a first audit without saved runs, open `examples/audit-demo.json`. It is an
+explicit synthetic sample, not a measured live result. The local auditor uses
+the same calculations as the standalone audit script; it does not create new
+answers or measure new recall/quality results. Missing usage evidence is reported
+as incomplete rather than replaced with invented totals.
+
+Live chat, clean/failure demonstrations, and live benchmarks are disabled in
+saved-trace mode. Their API endpoints return HTTP 503 with a key-configuration
+message if called directly. Set `GEMINI_API_KEY` and restart the backend to enable
+new runs. Ollama is not integrated.
 
 ## How requests work
 
@@ -195,13 +226,14 @@ reproducibility, and report format.
 ## Tests and build
 
 Backend checks use offline model fixtures and a mock SDK transport; they do not
-make live Gemini calls. Configure `server/.env` before importing the runtime.
+make live Gemini calls and can run without `server/.env` or a Gemini key.
 
 ```powershell
 # From server, with the Python environment activated
 python -m pytest tests -q
 
 # From client
+npm test
 npx --no-install tsc --noEmit
 npm run build
 ```
@@ -230,6 +262,8 @@ authentication or access-control layer.
 | `POST /api/chat` | Execute a message in a conversation |
 | `GET /api/traces` | List saved trace summaries |
 | `GET /api/traces/{session_id}` | Inspect a saved conversation and execution |
+| `GET /api/traces/{session_id}/report` | Calculate a local audit from the original saved JSON |
+| `POST /api/reports/trace` | Audit supplied trace JSON in memory; no generation or persistence |
 | `POST /api/scenarios/clean` | Run the financial fixture demonstration |
 | `POST /api/scenarios/failure` | Run the injected payload-recovery demonstration |
 | `POST /api/scenarios/benchmark` | Start a background benchmark; returns 202, or 409 if one is active |

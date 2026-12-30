@@ -129,16 +129,43 @@ def _synthesize_fallback(prompt: str, error_reason: str) -> str:
 
 
 
+class MissingAPIKeyError(RuntimeError):
+    """Live generation is unavailable; saved-trace operations remain usable."""
+
+
 class LLMClient:
     """Wrapper around Gemini API with token usage tracking and Graceful Resilience Fallback."""
 
-    def __init__(self, api_key: str = "", model: str = _DEFAULT_MODEL):
-        self.api_key = api_key or _API_KEY
+    def __init__(self, api_key: Optional[str] = None, model: str = _DEFAULT_MODEL):
+        self.api_key = (_API_KEY if api_key is None else api_key).strip()
         self.model = model
-        self.client = genai.Client(api_key=self.api_key)
+        self._client = None
+
+    @property
+    def generation_available(self):
+        return bool(getattr(self, 'api_key', '')) or getattr(self, '_client', None) is not None
+
+    def require_generation(self):
+        if not self.generation_available:
+            raise MissingAPIKeyError(
+                'Live generation requires GEMINI_API_KEY in server/.env. '
+                'Saved traces and local reports work without a key. Configure a key and restart the backend to generate new runs.'
+            )
+
+    @property
+    def client(self):
+        if getattr(self, '_client', None) is None:
+            self.require_generation()
+            self._client = genai.Client(api_key=self.api_key)
+        return self._client
+
+    @client.setter
+    def client(self, value):
+        self._client = value
 
     def count_input_tokens(self, prompt, system_instruction=None, model=None):
         from .context_engine import TokenCountUnavailable
+        self.require_generation()
         try:
             chosen_model = model or self.model
             request = {

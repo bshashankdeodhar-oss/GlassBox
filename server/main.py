@@ -13,6 +13,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional, Dict, Any, List, Literal
 import uuid
+import json
+import re
+from pathlib import Path
 
 from engine.models import SessionTrace, BenchmarkReport
 from engine.tracer import global_tracer
@@ -21,6 +24,8 @@ from fastapi.responses import JSONResponse
 from engine.agent import global_agent
 from engine.scenarios import global_scenarios
 from engine.benchmark import BenchmarkRunner, BenchmarkJobs, global_benchmark_store
+from engine.llm import MissingAPIKeyError
+from engine.offline_reports import calculate_report
 
 benchmark_jobs = BenchmarkJobs(BenchmarkRunner(global_tracer, global_benchmark_store))
 
@@ -38,6 +43,18 @@ async def context_budget_error(request, exc):
 @app.exception_handler(TokenCountUnavailable)
 async def token_count_unavailable(request, exc):
     return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
+@app.exception_handler(MissingAPIKeyError)
+async def missing_api_key(request, exc):
+    return JSONResponse(status_code=503, content={"detail": str(exc), "generation_available": False})
+
+
+def require_generation(llm):
+    # Injected test clients can implement just generate(); real clients expose
+    # this guard without constructing the SDK client or making a request.
+    if hasattr(llm, 'require_generation'):
+        llm.require_generation()
 
 
 # Enable CORS for frontend Vite app
@@ -63,6 +80,8 @@ def health_check():
         "status": "healthy",
         "service": "GlassBox Runtime",
         "budget_limit_tokens": global_context_engine.budget_limit,
+        "generation_available": getattr(global_agent.llm, 'generation_available', True),
+        "local_reports_available": True,
     }
 
 
@@ -81,6 +100,41 @@ def get_trace(session_id: str):
     return trace
 
 
+@app.get('/api/traces/{session_id}/report')
+def saved_trace_report(session_id: str):
+    """Recalculate an audit from recorded evidence, without changing the trace."""
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', session_id):
+        raise HTTPException(status_code=400, detail='Invalid session ID')
+    path = Path(global_tracer.trace_dir) / f'{session_id}.json'
+    try:
+        if path.exists():
+            # Audit the original JSON: model defaults must not fill in missing
+            # usage evidence and make an old trace look verified.
+            trace = json.loads(path.read_text(encoding='utf-8'))
+        else:
+            saved = global_tracer.get_trace(session_id)
+            if saved is None:
+                raise HTTPException(status_code=404, detail='Trace not found')
+            trace = saved.model_dump()
+        return calculate_report(trace)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(status_code=422, detail=f'Cannot audit this trace: {exc}')
+
+
+@app.post('/api/reports/trace')
+def inspect_trace_locally(trace: Dict[str, Any]):
+    """Inspect a supplied JSON trace in memory; do not save or execute it."""
+    try:
+        result = calculate_report(trace)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(status_code=422, detail=f'Cannot audit this trace: {exc}')
+    try:
+        result['trace'] = SessionTrace.model_validate(trace)
+    except ValueError:
+        result['trace'] = None
+    return result
+
+
 @app.post("/api/chat")
 def chat_with_agent(req: ChatRequest):
     """Executes a user message through the GlassBox agent, recording all steps into the trace."""
@@ -93,6 +147,7 @@ def _execute_chat(req: ChatRequest, session_id: str):
     existing_trace = global_tracer.get_trace(session_id)
     if existing_trace and existing_trace.scenario == "benchmark":
         raise HTTPException(status_code=409, detail="Benchmark traces are read-only. Start a clean run for interactive chat.")
+    require_generation(global_agent.llm)
     if not existing_trace:
         global_tracer.start_session(
             session_id=session_id,
@@ -117,6 +172,7 @@ def _execute_chat(req: ChatRequest, session_id: str):
 @app.post("/api/scenarios/clean")
 def trigger_clean_scenario():
     """Triggers clean multi-step research scenario with full tracing."""
+    require_generation(global_scenarios.agent.llm)
     session_id = f"clean_run_{uuid.uuid4().hex[:6]}"
     result = global_scenarios.run_clean_scenario(session_id=session_id)
     full_trace = global_tracer.get_trace(session_id)
@@ -126,6 +182,7 @@ def trigger_clean_scenario():
 @app.post("/api/scenarios/failure")
 def trigger_failure_scenario():
     """Triggers failure case intercept & self-healing autopsy demo (Satisfies Rule 2)."""
+    require_generation(global_scenarios.agent.llm)
     session_id = f"failure_autopsy_{uuid.uuid4().hex[:6]}"
     result = global_scenarios.run_failure_scenario(session_id=session_id)
     full_trace = global_tracer.get_trace(session_id)
@@ -135,6 +192,7 @@ def trigger_failure_scenario():
 @app.post("/api/scenarios/benchmark", response_model=BenchmarkReport, status_code=202)
 def trigger_benchmark():
     """Start a paid live evaluation in the background; poll its report."""
+    require_generation(benchmark_jobs.runner.llm)
     try:
         return benchmark_jobs.start()
     except RuntimeError as exc:

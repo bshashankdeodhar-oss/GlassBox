@@ -6,11 +6,12 @@ interface BenchmarkViewProps {
   onRunBenchmark: () => void;
   onOpenTrace: (sessionId: string) => void;
   isLoading: boolean;
+  generationAvailable?: boolean;
 }
 const colors = ['#f43f5e', '#52a8ff', '#62c073'];
 const label = (policy: string) => policy === 'selective' ? 'Selective memory' : policy === 'managed' ? 'Always-update memory' : 'History baseline';
 
-export const BenchmarkView: React.FC<BenchmarkViewProps> = ({ report, onRunBenchmark, onOpenTrace, isLoading }) => {
+export const BenchmarkView: React.FC<BenchmarkViewProps> = ({ report, onRunBenchmark, onOpenTrace, isLoading, generationAvailable = true }) => {
   const policies = report?.policies || ['recent_history', 'managed', 'selective'];
   const evaluations = 20 * policies.length;
   const totals = policies.map(policy => {
@@ -30,7 +31,7 @@ export const BenchmarkView: React.FC<BenchmarkViewProps> = ({ report, onRunBench
           and context budget. Measures delayed recall, corrected facts, calculations, and unknown answers.
           Three-policy runs use up to 220 paid generation calls per seed. Default pacing can take over 20 minutes per seed.
         </p>
-        <button disabled={isLoading} onClick={onRunBenchmark} className="btn-square px-4 py-2 text-sm disabled:opacity-40">
+        <button disabled={isLoading || !generationAvailable} onClick={onRunBenchmark} className="btn-square px-4 py-2 text-sm disabled:opacity-40">
           {isLoading ? 'Evaluation running…' : 'Run live benchmark'}
         </button>
         {report && <div className="text-xs mono space-y-2">
